@@ -3,7 +3,9 @@ package plugins
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +15,8 @@ import (
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/purpshell/meowcaller"
+	"github.com/purpshell/meowcaller/diag"
+	"github.com/rs/zerolog"
 	"google.golang.org/protobuf/proto"
 
 	"wabot-go/internal/identity"
@@ -37,9 +41,23 @@ func init() {
 // InitCallClient memasang meowcaller di atas whatsmeow client.
 // PENTING: harus dipanggil SEBELUM waClient.Connect(), karena meowcaller perlu
 // memasang interceptor <call>/<ack> sebelum receive loop whatsmeow mulai jalan.
+//
+// Diagnostik opt-in (default MATI, jadi produksi tetap senyap):
+//   - CALL_LOG=info|debug|trace  : log siklus panggilan meowcaller ke console
+//     dan data/call-diag/meowcaller.log (tanpa nilai = mati).
+//   - CALL_DIAG=1|true|<dir>     : recorder diag meowcaller (JSONL per kategori,
+//     berisi detail wire RTP/SRTP/relay — file developer, hapus setelah selesai).
+//     Nilai "1"/"true" memakai data/call-diag.
 func InitCallClient(wa *whatsmeow.Client) {
 	waClientForCalls = wa
-	callClient = meowcaller.NewClient(wa)
+	var opts []meowcaller.Option
+	if logger, ok := initCallLogger(); ok {
+		opts = append(opts, meowcaller.WithLogger(logger))
+	}
+	if rec := initCallDiag(); rec != nil {
+		opts = append(opts, meowcaller.WithDiagnostics(rec))
+	}
+	callClient = meowcaller.NewClient(wa, opts...)
 
 	callClient.OnIncomingCall(func(call *meowcaller.Call) {
 		logfmt.Call("Panggilan masuk dari %s — ditolak otomatis (tidak ada auto-answer)\n", call.Peer().String())
@@ -47,6 +65,110 @@ func InitCallClient(wa *whatsmeow.Client) {
 			logfmt.Error("Gagal menolak panggilan dari %s: %v\n", call.Peer().String(), err)
 		}
 	})
+}
+
+// callDiagDir adalah folder artefak diagnostik panggilan (gitignored, di data/).
+const callDiagDir = "data/call-diag"
+
+// callDiagMarker menandai diagnostik panggilan aktif tanpa perlu menyentuh
+// .env/run.sh di panel: cukup buat file data/call-diag/enable. Env var tetap
+// menang, jadi produksi bisa mematikan paksa dengan CALL_LOG=0 / CALL_DIAG=0.
+func callDiagMarker() bool {
+	_, err := os.Stat(filepath.Join(callDiagDir, "enable"))
+	return err == nil
+}
+
+// minLevelWriter meneruskan hanya event >= min ke writer dasarnya. Dipakai
+// untuk memisahkan terminal dan file: terminal cukup WARN/ERROR (bersih),
+// file menyimpan level penuh untuk debug.
+type minLevelWriter struct {
+	min zerolog.Level
+	w   io.Writer
+}
+
+func (m minLevelWriter) Write(p []byte) (int, error) { return m.w.Write(p) }
+
+func (m minLevelWriter) WriteLevel(l zerolog.Level, p []byte) (int, error) {
+	if l < m.min {
+		return len(p), nil
+	}
+	return m.w.Write(p)
+}
+
+// initCallLogger memasang logger zerolog untuk meowcaller bila CALL_LOG diisi.
+// Level kosong = fitur mati (library tetap zerolog.Nop, tanpa biaya).
+//
+// Terminal hanya menerima WARN/ERROR; detail siklus panggilan (INFO/DEBUG)
+// tetap ditulis ke data/call-diag/meowcaller.log. Buffer console panel pendek,
+// jadi file itulah tempat membaca jejak lengkap saat mendiagnosis kegagalan.
+// Timestamp memakai zona bot (timex) supaya sejajar dengan blok MESSAGE;
+// zerolog default memakai jam lokal panel (UTC).
+func initCallLogger() (zerolog.Logger, bool) {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("CALL_LOG")))
+	switch raw {
+	case "":
+		if !callDiagMarker() {
+			return zerolog.Nop(), false
+		}
+		raw = "info"
+	case "0", "off", "false":
+		return zerolog.Nop(), false
+	}
+	level, err := zerolog.ParseLevel(raw)
+	if err != nil || level == zerolog.NoLevel {
+		level = zerolog.InfoLevel
+	}
+	zerolog.TimestampFunc = timex.Now
+
+	format := zerolog.ConsoleWriter{NoColor: true, TimeFormat: "15:04:05"}
+	console := format
+	console.Out = os.Stderr
+	writers := []io.Writer{minLevelWriter{min: zerolog.WarnLevel, w: console}}
+
+	logPath := ""
+	if err := os.MkdirAll(callDiagDir, 0o755); err == nil {
+		if f, ferr := os.OpenFile(filepath.Join(callDiagDir, "meowcaller.log"),
+			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); ferr == nil {
+			file := format
+			file.Out = f
+			writers = append(writers, file)
+			logPath = filepath.Join(callDiagDir, "meowcaller.log")
+		}
+	}
+	logger := zerolog.New(zerolog.MultiLevelWriter(writers...)).
+		Level(level).With().Timestamp().Logger()
+	if logPath != "" {
+		logfmt.Call("Log panggilan aktif: terminal WARN/ERROR, detail level %s di %s.\n", level.String(), logPath)
+	} else {
+		logfmt.Warn("Log panggilan aktif tanpa file (gagal membuka %s); terminal WARN/ERROR.\n", callDiagDir)
+	}
+	return logger, true
+}
+
+// initCallDiag membuat recorder diag meowcaller bila CALL_DIAG diisi. Nilai
+// "1"/"true" memakai data/call-diag; selain itu dianggap path folder.
+func initCallDiag() *diag.Recorder {
+	raw := strings.TrimSpace(os.Getenv("CALL_DIAG"))
+	if raw == "" {
+		if !callDiagMarker() {
+			return nil
+		}
+		raw = "1"
+	}
+	if raw == "0" || strings.EqualFold(raw, "off") || strings.EqualFold(raw, "false") {
+		return nil
+	}
+	dir := raw
+	if raw == "1" || strings.EqualFold(raw, "true") {
+		dir = callDiagDir
+	}
+	rec, err := diag.NewRecorder(dir)
+	if err != nil {
+		logfmt.Warn("Gagal membuat recorder diag panggilan %q: %v\n", dir, err)
+		return nil
+	}
+	logfmt.Call("Diagnostik wire panggilan aktif: %s (berisi kunci/media mentah, hapus setelah selesai).\n", dir)
+	return rec
 }
 
 // RegisterCall mendaftarkan command ".voicecall" (alias ".call") KHUSUS

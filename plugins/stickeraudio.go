@@ -1,0 +1,382 @@
+package plugins
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"wabot-go/internal/config"
+	"wabot-go/internal/heavy"
+	"wabot-go/internal/logfmt"
+	"wabot-go/internal/store"
+
+	whatsmeow "github.com/polymorfa/hypermeow"
+	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+)
+
+func init() {
+	registerPlugin(RegisterStickerAudio)
+}
+
+// maxStickerAudioVideoSeconds membatasi video yang dijadikan sumber audio.
+// Sengaja sama dengan batas stiker video agar beban CPU tetap wajar.
+const maxStickerAudioVideoSeconds = 10
+
+func RegisterStickerAudio(r *Registry) {
+	r.Register(Command{
+		Name:        "stickeraudio",
+		Aliases:     []string{"sa", "saud"},
+		Description: "Buat stiker audio dari video (kirim+caption atau reply)",
+		Category:    CategoryMedia,
+		Handler: func(ctx context.Context, mctx *store.MessageContext) error {
+			// Sama seperti .sticker: video bisa dikirim langsung dengan caption
+			// command, atau di-reply lalu ketik .sa.
+			var videoMsg *waE2E.VideoMessage
+			if msg := store.UnwrapMessage(mctx.RawEvt.Message); msg != nil {
+				videoMsg = msg.GetVideoMessage()
+			}
+			if videoMsg == nil {
+				if quoted := store.UnwrapMessage(store.ExtractQuotedMessage(mctx.RawEvt)); quoted != nil {
+					videoMsg = quoted.GetVideoMessage()
+				}
+			}
+			if videoMsg == nil {
+				return store.ReplyText(ctx, mctx, "Reply atau kirim video dengan caption .sa")
+			}
+			if videoMsg.GetSeconds() > maxStickerAudioVideoSeconds {
+				return store.ReplyText(ctx, mctx, fmt.Sprintf("Video kepanjangan (maks %d detik)", maxStickerAudioVideoSeconds))
+			}
+			data, err := mctx.Client.Download(ctx, videoMsg)
+			if err != nil {
+				logfmt.Warn("stickeraudio: download gagal (%v)\n", err)
+				return store.ReplyText(ctx, mctx, "Gagal download video")
+			}
+
+			ext := videoInputExt(videoMsg.GetMimetype())
+			opusBytes, seconds, err := convertMediaToOpus(ctx, data, ext, maxStickerAudioVideoSeconds)
+			if err != nil {
+				logfmt.Warn("stickeraudio: convert audio gagal (%v)\n", err)
+				return store.ReplyText(ctx, mctx, "Gagal convert audio")
+			}
+			// Stiker animasi berasal dari video yang sama — tidak ada lagi
+			// bergantung pada file lokal menu.jpg di bot.
+			webpBytes, err := convertVideoToAnimatedStickerWebp(ctx, data, ext, float64(seconds))
+			if err != nil {
+				logfmt.Warn("stickeraudio: webp gagal (%v)\n", err)
+				return store.ReplyText(ctx, mctx, "Gagal convert sticker")
+			}
+			// Metadata packname/author mengikuti .sticker/.swm.
+			webpBytes, err = store.WriteStickerExif(
+				webpBytes,
+				config.ResolveStickerPackname(),
+				config.ResolveStickerAuthor(mctx.SenderPushName()),
+			)
+			if err != nil {
+				logfmt.Warn("stickeraudio: exif gagal (%v)\n", err)
+				return store.ReplyText(ctx, mctx, "Gagal siapkan stiker")
+			}
+
+			// upload audio & sticker
+			aUp, err := mctx.Client.Upload(ctx, opusBytes, whatsmeow.MediaAudio)
+			if err != nil {
+				logfmt.Warn("stickeraudio: upload audio gagal (%v)\n", err)
+				return store.ReplyText(ctx, mctx, "Upload audio gagal")
+			}
+			sUp, err := mctx.Client.Upload(ctx, webpBytes, whatsmeow.MediaImage)
+			if err != nil {
+				logfmt.Warn("stickeraudio: upload sticker gagal (%v)\n", err)
+				return store.ReplyText(ctx, mctx, "Upload sticker gagal")
+			}
+
+			ts := time.Now().Unix()
+			audioBytes, err := buildStickerAudioAudioBytes(aUp, ts, seconds)
+			if err != nil {
+				logfmt.Warn("stickeraudio: build audio gagal (%v)\n", err)
+				return store.ReplyText(ctx, mctx, "Gagal rakit audio")
+			}
+			stickerBytes, err := buildStickerAudioStickerBytes(sUp, ts, audioBytes)
+			if err != nil {
+				logfmt.Warn("stickeraudio: build sticker gagal (%v)\n", err)
+				return store.ReplyText(ctx, mctx, "Gagal rakit sticker")
+			}
+
+			// hypermeow terbaru sudah mengekspos field 134 sebagai
+			// AudioStickerMessage (*FutureProofMessage), jadi tidak perlu
+			// lagi menyuntik unknown field. StickerMessage di-unmarshal dari
+			// bytes agar field 17/26 tambahan tetap terbawa sebagai unknown
+			// fields saat di-marshal ulang.
+			stickerMsg := &waE2E.StickerMessage{}
+			if err := proto.Unmarshal(stickerBytes, stickerMsg); err != nil {
+				return store.ReplyText(ctx, mctx, "Gagal unmarshal sticker")
+			}
+			msg := &waE2E.Message{
+				MessageContextInfo: &waE2E.MessageContextInfo{
+					MessageSecret: random32(),
+				},
+				StickerMessage: stickerMsg,
+				AudioStickerMessage: &waE2E.FutureProofMessage{
+					Message: &waE2E.Message{StickerMessage: stickerMsg},
+				},
+			}
+
+			if _, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg); err != nil {
+				logfmt.Warn("stickeraudio: kirim gagal (%v)\n", err)
+				return store.ReplyText(ctx, mctx, "Gagal kirim audio sticker")
+			}
+			store.LogOutgoing(mctx, "stickeraudio", "video->audio-sticker")
+			return nil
+		},
+	})
+}
+
+// ldField = length-delimited protobuf field (wire type 2). Sama dengan
+// helper ld() di implementasi Baileys: tag(field,2) + panjang + isi.
+func ldField(field protowire.Number, body []byte) []byte {
+	out := protowire.AppendTag(nil, field, protowire.BytesType)
+	out = protowire.AppendBytes(out, body)
+	return out
+}
+
+// mediaDomainInfo menyisipkan field 74 berisi [0x08 0x01] + field 2 (mediaKey),
+// mengikuti bentuk payload Baileys.
+func mediaDomainInfo(key []byte) []byte {
+	body := []byte{0x08, 0x01}
+	body = append(body, ldField(2, key)...)
+	return ldField(74, body)
+}
+
+func buildStickerAudioAudioBytes(up whatsmeow.UploadResponse, ts int64, seconds uint32) ([]byte, error) {
+	am := &waE2E.AudioMessage{
+		URL:               proto.String(up.URL),
+		Mimetype:          proto.String("audio/ogg; codecs=opus"),
+		FileSHA256:        up.FileSHA256,
+		FileEncSHA256:     up.FileEncSHA256,
+		FileLength:        proto.Uint64(up.FileLength),
+		Seconds:           proto.Uint32(seconds),
+		PTT:               proto.Bool(true),
+		Waveform:          generateWaveform(up.MediaKey, 64),
+		MediaKey:          up.MediaKey,
+		DirectPath:        proto.String(up.DirectPath),
+		MediaKeyTimestamp: proto.Int64(ts),
+	}
+	b, err := proto.Marshal(am)
+	if err != nil {
+		return nil, err
+	}
+	return append(b, ldField(17, mediaDomainInfo(up.MediaKey))...), nil
+}
+
+func buildStickerAudioStickerBytes(up whatsmeow.UploadResponse, ts int64, audioBytes []byte) ([]byte, error) {
+	sm := &waE2E.StickerMessage{
+		URL:               proto.String(up.URL),
+		Mimetype:          proto.String("image/webp"),
+		FileSHA256:        up.FileSHA256,
+		FileEncSHA256:     up.FileEncSHA256,
+		MediaKey:          up.MediaKey,
+		Height:            proto.Uint32(512),
+		Width:             proto.Uint32(512),
+		DirectPath:        proto.String(up.DirectPath),
+		FileLength:        proto.Uint64(up.FileLength),
+		MediaKeyTimestamp: proto.Int64(ts),
+		IsAnimated:        proto.Bool(true),
+		StickerSentTS:     proto.Int64(time.Now().UnixMilli()),
+	}
+	b, err := proto.Marshal(sm)
+	if err != nil {
+		return nil, err
+	}
+	// field 17 berisi mediaDomainInfo + field 82 = 13001 (varint);
+	// field 26 berisi AudioMessage langsung (satu of Audio pada
+	// StickerMessage). Membungkusnya dengan ld(1, ...) justru merusak URL.
+	extra := protowire.AppendVarint(nil, 13001)
+	b = append(b, ldField(17, append(mediaDomainInfo(up.MediaKey), ldField(82, extra)...))...)
+	return append(b, ldField(26, audioBytes)...), nil
+}
+
+func random32() []byte {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return make([]byte, 32)
+	}
+	return b
+}
+
+// generateWaveform membentuk waveform deterministik pendek untuk AudioMessage
+// (mengikuti bentuk plugin saudio Zapo) dari mediaKey hasil upload.
+func generateWaveform(seed []byte, length int) []byte {
+	out := make([]byte, length)
+	for i := range out {
+		var b byte
+		if len(seed) > 0 {
+			b = seed[(i*19+7)%len(seed)]
+		} else {
+			b = byte(i * 11)
+		}
+		out[i] = 18 + (b % 76)
+	}
+	return out
+}
+
+// videoInputExt memilih ekstensi file sementara berdasarkan mimetype video
+// supaya ffmpeg tidak perlu menebak container dari byte.
+func videoInputExt(mimetype string) string {
+	switch {
+	case strings.Contains(mimetype, "quicktime"):
+		return ".mov"
+	case strings.Contains(mimetype, "webm"):
+		return ".webm"
+	case strings.Contains(mimetype, "x-matroska"), strings.Contains(mimetype, "mkv"):
+		return ".mkv"
+	default:
+		return ".mp4"
+	}
+}
+
+// convertVideoToAnimatedStickerWebp meng-encode video ke WebP animasi
+// 512x512, 10fps, maks 10 detik. targetDuration disamakan dengan durasi
+// audio hasil encode supaya video dan audio tidak drift setelah diputar
+// berulang. IsAnimated akan ditandai true saat pesan dirakit.
+func convertVideoToAnimatedStickerWebp(ctx context.Context, input []byte, ext string, targetDuration float64) ([]byte, error) {
+	baseTmp, err := store.BotTempDir()
+	if err != nil {
+		return nil, err
+	}
+	tmpDir, err := os.MkdirTemp(baseTmp, "saudio-anim-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	inPath := filepath.Join(tmpDir, "in"+ext)
+	outPath := filepath.Join(tmpDir, "anim.webp")
+	if err := os.WriteFile(inPath, input, 0644); err != nil {
+		return nil, err
+	}
+	scaleFilter := "scale=512:512:force_original_aspect_ratio=decrease," +
+		"pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba"
+	if targetDuration <= 0 || targetDuration > maxStickerAudioVideoSeconds {
+		targetDuration = maxStickerAudioVideoSeconds
+	}
+	cmd := exec.Command("ffmpeg", "-y", "-i", inPath,
+		"-vcodec", "libwebp", "-filter:v", "fps=fps=10,"+scaleFilter,
+		"-loop", "0", "-preset", "default", "-an",
+		"-ss", "0", "-t", fmt.Sprintf("%g", targetDuration), outPath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	release, acqErr := heavy.AcquireTranscode(ctx)
+	if acqErr != nil {
+		return nil, acqErr
+	}
+	defer release()
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("ffmpeg: %v (%s)", err, stderr.String())
+	}
+	return os.ReadFile(outPath)
+}
+
+// probeAudioDuration mengambil durasi hasil encode dari container Ogg,
+// bukan dari metadata video (yang bisa tidak persis).
+func probeAudioDuration(path string) (float64, error) {
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1", path).Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+}
+
+// convertMediaToOpus mengekstrak audio dari video lalu meng-encode ke
+// Ogg/Opus. limit > 0 memotong hasil ke <limit> detik. Mengembalikan durasi
+// hasil encode (dibulatkan, min 1 detik) untuk field Seconds AudioMessage.
+func convertMediaToOpus(ctx context.Context, input []byte, ext string, limit float64) ([]byte, uint32, error) {
+	baseTmp, err := store.BotTempDir()
+	if err != nil {
+		return nil, 0, err
+	}
+	tmpDir, err := os.MkdirTemp(baseTmp, "saudio-*")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	inPath := filepath.Join(tmpDir, "in"+ext)
+	outPath := filepath.Join(tmpDir, "out.ogg")
+	if err := os.WriteFile(inPath, input, 0644); err != nil {
+		return nil, 0, err
+	}
+
+	baseArgs := []string{"-y", "-i", inPath, "-map_metadata", "-1"}
+	if limit > 0 {
+		baseArgs = append(baseArgs, "-t", fmt.Sprintf("%g", limit))
+	}
+	// Ogg/Opus mengikuti preset plugin saudio Zapo: timestamp mulai dari nol,
+	// mono 48k, VBR. Beberapa versi player WhatsApp menolak stream Opus yang
+	// punya PTS negatif/awal bukan nol, jadi ini sengaja disamakan.
+	baseArgs = append(baseArgs,
+		"-af", "aresample=48000:async=1:first_pts=0",
+		"-c:a", "libopus", "-b:a", "48k", "-vbr", "on",
+		"-compression_level", "10", "-ar", "48000", "-ac", "1",
+		"-application", "audio", "-avoid_negative_ts", "make_zero",
+		outPath)
+
+	release, acqErr := heavy.AcquireTranscode(ctx)
+	if acqErr != nil {
+		return nil, 0, acqErr
+	}
+	defer release()
+
+	// Coba pemetaan stream audio eksplisit dulu; sebagian MP4 punya stream
+	// audio di index lain sehingga 0:a:0 gagal. Fallback membiarkan ffmpeg
+	// memilih audio default dengan -vn.
+	attempts := [][]string{
+		append(append([]string{}, baseArgs[:3]...), append([]string{"-vn", "-map", "0:a:0"}, baseArgs[3:]...)...),
+		append(append([]string{}, baseArgs[:3]...), append([]string{"-vn"}, baseArgs[3:]...)...),
+	}
+	var lastErr error
+	for i, args := range attempts {
+		var stderr bytes.Buffer
+		cmd := exec.Command("ffmpeg", args...)
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err == nil {
+			lastErr = nil
+			break
+		} else {
+			lastErr = fmt.Errorf("ffmpeg: %v (%s)", err, stderr.String())
+			logfmt.Warn("stickeraudio: ffmpeg attempt %d gagal (%v)\n", i+1, lastErr)
+		}
+	}
+	if lastErr != nil {
+		return nil, 0, lastErr
+	}
+
+	opus, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	dur, derr := probeAudioDuration(outPath)
+	seconds := uint32(math.Round(dur))
+	if derr != nil || seconds < 1 {
+		if limit > 0 {
+			seconds = uint32(limit)
+		} else {
+			seconds = 1
+		}
+	}
+	if limit > 0 && float64(seconds) > limit {
+		seconds = uint32(limit)
+	}
+	if derr != nil {
+		logfmt.Warn("stickeraudio: probe durasi opus gagal (%v), pakai %d detik\n", derr, seconds)
+	}
+	return opus, seconds, nil
+}

@@ -8,7 +8,9 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/google/uuid v1.6.0
 	github.com/jellydator/ttlcache/v3 v3.4.1
+	github.com/joho/godotenv v1.5.1
 	github.com/ledongthuc/pdf v0.0.0-20260907135840-6c8c28e0e8a0
+	github.com/mdp/qrterminal/v3 v3.2.1
 	github.com/pdfcpu/pdfcpu v0.16.1
 	github.com/polymorfa/hypermeow v0.0.0-20261010085506-b0e8e85a4075
 	github.com/polymorfa/libsignal-protocol-go v0.2.3-0.20260806162910-a2adef2e8a11
@@ -17,8 +19,8 @@ require (
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/xuri/excelize/v2 v2.11.0
 	golang.org/x/image v0.46.0
-	golang.org/x/net v0.59.0
-	golang.org/x/sync v0.23.0
+	golang.org/x/net v0.61.0
+	golang.org/x/sync v0.24.0
 	golang.org/x/time v0.10.0
 	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.58.0
@@ -37,14 +39,12 @@ require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/hajimehoshi/go-mp3 v0.3.4 // indirect
 	github.com/hhrutter/tiff v1.0.7 // indirect
-	github.com/joho/godotenv v1.5.1 // indirect
 	github.com/klauspost/compress v1.18.2 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mattn/go-runewidth v0.0.30 // indirect
-	github.com/mdp/qrterminal/v3 v3.2.1 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
-	github.com/petermattis/goid v0.0.0-20260820044319-269ab09b5261 // indirect
+	github.com/petermattis/goid v0.0.0-20260918085751-abfca077860b // indirect
 	github.com/pion/datachannel v1.6.0 // indirect
 	github.com/pion/dtls/v3 v3.1.2 // indirect
 	github.com/pion/logging v0.2.4 // indirect
@@ -61,13 +61,13 @@ require (
 	github.com/tiendc/go-deepcopy v1.7.2 // indirect
 	github.com/xuri/efp v0.0.1 // indirect
 	github.com/xuri/nfp v0.0.2-0.20250530014748-2ddeb826f9a9 // indirect
-	go.mau.fi/util v0.10.1 // indirect
+	go.mau.fi/util v0.11.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/crypto v0.57.0 // indirect
-	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
-	golang.org/x/sys v0.48.0 // indirect
-	golang.org/x/term v0.46.0 // indirect
-	golang.org/x/text v0.42.0 // indirect
+	golang.org/x/crypto v0.58.0 // indirect
+	golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e // indirect
+	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/term v0.47.0 // indirect
+	golang.org/x/text v0.43.0 // indirect
 	gopkg.in/sourcemap.v1 v1.0.5 // indirect
 	modernc.org/libc v1.75.6 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
@@ -76,7 +76,7 @@ require (
 )
 
 // replace hypermeow dengan clone lokal ter-patch (third_party/hypermeow,
-// pin b0e8e85a = require di atas). Dua perubahan kecil di send.go:
+// pin 6e3f26d = require di atas). Dua perubahan kecil di send.go:
 //   1) buildNativeFlowBizNode selalu mengirim native_flow name="mixed"
 //      (paritas Baileys) karena derivasi nama dari tombol ditolak server
 //      (473/405).
@@ -86,3 +86,13 @@ require (
 // Saat update fork: ulangi clone dangkal di pin baru + terapkan ulang patch
 // (diff kecil di send.go), lalu sesuaikan require + komentar ini.
 replace github.com/polymorfa/hypermeow => ./third_party/hypermeow
+
+// replace meowcaller dengan salinan lokal ter-patch (third_party/meowcaller, pin
+// c48c3e2 = require di atas). Satu perubahan di engine_media.go + rtp/h264.go:
+// pengirim video tidak lagi menjejalkan seluruh access unit Annex-B ke SATU
+// FU-A. Fragmentasi sekarang per NAL (single NAL / STAP-A untuk SPS+PPS / FU-A
+// untuk NAL besar), karena penerima WhatsApp men-depacketize per NAL dan hanya
+// mengenali IDR dari NAL slice — versi lama membuat setiap frame terlihat
+// seperti SPS sehingga panggilan tersambung tapi gambar tidak pernah tampil.
+// Saat update fork: clone di pin baru, terapkan ulang patch, sesuaikan require.
+replace github.com/purpshell/meowcaller => ./third_party/meowcaller

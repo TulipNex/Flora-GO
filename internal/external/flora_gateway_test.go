@@ -121,7 +121,21 @@ func TestFloraGatewayIntegration(t *testing.T) {
 		}
 	})
 
-	// 8. Brat Maker
+	// 8. Threads Downloader
+	t.Run("ThreadsDownload", func(t *testing.T) {
+		res, err := FloraFetchDownloader(ctx, "threads", "https://www.threads.com/share/BAZ0NfiBB8")
+		if err != nil {
+			t.Fatalf("FloraFetchDownloader(threads) failed: %v", err)
+		}
+		if len(res.Items) == 0 {
+			t.Fatal("expected at least 1 Threads media item")
+		}
+		if res.Items[0].URL == "" {
+			t.Errorf("empty media URL: %+v", res.Items[0])
+		}
+	})
+
+	// 9. Brat Maker
 	t.Run("BratMaker", func(t *testing.T) {
 		media, err := FloraFetchBrat(ctx, "halo test", "image")
 		if err != nil {
@@ -132,7 +146,7 @@ func TestFloraGatewayIntegration(t *testing.T) {
 		}
 	})
 
-	// 9. Smeme Maker
+	// 10. Smeme Maker
 	t.Run("SmemeMaker", func(t *testing.T) {
 		tinyPNG := []byte{
 			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,

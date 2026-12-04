@@ -421,26 +421,47 @@ func notifyOwnerOfAIError(mctx *store.MessageContext, provider, model string, el
 	}
 }
 
-// logAITurnStart mencatat pembuka giliran AI UTUH (format blok MESSAGE).
-// Mode ringkas (AI_LOG_FULL=0) tidak mencetak apa pun di sini.
+// logAITurnStart mencatat pembuka giliran AI. Mode penuh (AI_LOG_FULL=1)
+// memakai blok MESSAGE; default ringkas = satu baris berisi asal, provider/
+// model, sesi, dan cuplikan pesan user.
 func logAITurnStart(ctx context.Context, mctx *store.MessageContext, sessionKey string, history []ai.Content, text string) {
-	if !ai.AILogFullMode() {
-		return
-	}
 	at := "private " + mctx.Chat.User
 	if mctx.IsGroup() {
 		at = "group " + mctx.Chat.User
 	}
-	ai.LogTurnStart(
-		mctx.Sender.String(), at,
-		ai.GetActiveProviderName(ctx), ai.GetActiveModelName(ctx),
-		sessionKey, len(history), text,
-	)
+	provider := ai.GetActiveProviderName(ctx)
+	model := ai.GetActiveModelName(ctx)
+	if !ai.AILogFullMode() {
+		logfmt.Info("[%s - AI_TURN] %s · %s/%s · sesi=%s · histori=%d · %q\n",
+			timex.Now().Format("15:04"), at, provider, model, sessionKey, len(history),
+			compactLogText(text, 120))
+		return
+	}
+	ai.LogTurnStart(mctx.Sender.String(), at, provider, model, sessionKey, len(history), text)
 }
 
-// logAITurnDone mencatat penutup giliran (format blok MESSAGE).
+// compactLogText memadatkan teks jadi satu baris (spasi beruntun dirapatkan)
+// dan memotongnya ke max rune. Dipakai baris ringkas AI_TURN.
+func compactLogText(text string, max int) string {
+	one := strings.Join(strings.Fields(text), " ")
+	r := []rune(one)
+	if len(r) <= max {
+		return one
+	}
+	return string(r[:max]) + "..."
+}
+
+// logAITurnDone mencatat penutup giliran AI. Mode ringkas menulis satu baris
+// status (GAGAL + pesan error tetap utuh supaya mudah didiagnosis).
 func logAITurnDone(sessionKey, resultText string, err error, elapsed time.Duration) {
 	if !ai.AILogFullMode() {
+		if err != nil {
+			logfmt.Error("[%s - AI_TURN] GAGAL %s · sesi=%s · %v\n",
+				timex.Now().Format("15:04"), elapsed.Round(time.Millisecond), sessionKey, err)
+			return
+		}
+		logfmt.Info("[%s - AI_TURN] selesai %s · sesi=%s · %d karakter\n",
+			timex.Now().Format("15:04"), elapsed.Round(time.Millisecond), sessionKey, len([]rune(resultText)))
 		return
 	}
 	if err != nil {

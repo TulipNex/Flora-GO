@@ -11,36 +11,63 @@ import (
 	"time"
 )
 
-// FetchSpotify mengambil audio Spotify via waterfall: nexray → musicfab.
-// Port dari spotify-down.js (minus jurus yt-dlp-search: butuh
-// judul+artis yang hanya diketahui dari metadata eksternal). Semuanya
-// mengembalikan audio ASLI Spotify (bukan YouTube-search) + validasi judul.
-// omnify dulu disebut di rantai ini tapi tidak pernah dipanggil (dan sekarang
-// sudah dihapus seluruhnya — endpoint-nya menuntut API key).
+// FetchSpotify mengambil audio Spotify via waterfall: spotisaver → musicfab →
+// Flora Gateway. spotisaver mengembalikan berkas yang SUDAH ber-ID3 dengan
+// album/artis/tahun benar dan APIC 640x640 (cover resmi Spotify), jadi tag
+// tidak perlu ditulis bot dan cover di file sama dengan cover di chat.
+// musicfab tetap cadangan pertama karena cepat & ringan, tapi berkasnya
+// membawa tag bawaan YouTube (judul "… (Official Lyric Video)", APIC frame
+// video 500x500). Gateway cadangan terakhir: audionya match YouTube (SaveTube)
+// tanpa tag sama sekali, tetapi bisa menyelamatkan unduhan saat keduanya down.
+//
+// Hasil disimpan di scrapeCache 5 menit. Itu masih aman: link CDN spotisaver
+// berlaku ±16 menit. Pemanggil yang tetap gagal mengunduh bisa meminta hasil
+// segar lewat FetchSpotifyFresh (lihat downloadSpotifyAndSend).
 func FetchSpotify(ctx context.Context, pageURL string) (*ScrapeResult, error) {
 	return scrapeCache.GetOrLoad(ctx, pageURL, func(ctx context.Context) (*ScrapeResult, error) {
-		if res, err := FloraFetchSpotify(ctx, pageURL); err == nil {
-			return res, nil
-		}
-		id := extractSpotifyID(pageURL)
-	if id == "" {
-		return nil, fmt.Errorf("spotify: URL track tidak valid")
-	}
-	clean := "https://open.spotify.com/track/" + id
+		return fetchSpotifyChain(ctx, pageURL)
+	})
+}
 
-	if res, err := nexrayFetch(ctx, clean); err == nil {
-		res.Source = "nexray"
-		return res, nil
-	} else {
-		err1 := err
+// FetchSpotifyFresh menjalankan rantai Spotify TANPA cache. Dipakai saat hasil
+// cache ternyata sudah mati (link CDN spotisaver kedaluwarsa/dipindah host).
+func FetchSpotifyFresh(ctx context.Context, pageURL string) (*ScrapeResult, error) {
+	return fetchSpotifyChain(ctx, pageURL)
+}
+
+// fetchSpotifyChain adalah isi waterfall Spotify tanpa lapisan cache.
+func fetchSpotifyChain(ctx context.Context, pageURL string) (*ScrapeResult, error) {
+	id := extractSpotifyID(pageURL)
+	clean := ""
+	if id != "" {
+		clean = "https://open.spotify.com/track/" + id
+	}
+	errSpotisaver := "tanpa track ID"
+	errMusicfab := "tanpa track ID"
+
+	if id != "" {
+		if res, err := spotisaverFetch(ctx, clean); err == nil {
+			res.Source = "spotisaver"
+			return res, nil
+		} else {
+			errSpotisaver = err.Error()
+		}
+
 		if res, err := musicfabFetch(ctx, id); err == nil {
 			res.Source = "musicfab"
 			return res, nil
 		} else {
-			return nil, fmt.Errorf("spotify gagal semua: nexray: %v | musicfab: %v", err1, err)
+			errMusicfab = err.Error()
 		}
 	}
-	})
+
+	// spotify.link / URL tanpa ID track hanya bisa lewat gateway.
+	if res, err := FloraFetchSpotify(ctx, pageURL); err == nil {
+		return res, nil
+	} else {
+		return nil, fmt.Errorf("spotify gagal semua: spotisaver: %s | musicfab: %s | gateway: %v",
+			errSpotisaver, errMusicfab, err)
+	}
 }
 
 var spotifyIDRe = regexp.MustCompile(`track/([a-zA-Z0-9]+)`)
@@ -67,47 +94,7 @@ func extractSpotifyID(pageURL string) string {
 	return ""
 }
 
-// --- nexray (utama) ---
-
-func nexrayFetch(ctx context.Context, cleanURL string) (*ScrapeResult, error) {
-	const engine = "nexray"
-	var r struct {
-		Status bool `json:"status"`
-		Result *struct {
-			URL      string `json:"url"`
-			Link     string `json:"link"`
-			Title    string `json:"title"`
-			Name     string `json:"name"`
-			Artist   any    `json:"artist"`
-			Artists  any    `json:"artists"`
-			Image    string `json:"image"`
-			Thumb    string `json:"thumbnail"`
-			Cover    string `json:"cover"`
-			Duration any    `json:"duration"`
-		} `json:"result"`
-	}
-	api := "https://api.nexray.web.id/downloader/spotify?url=" + urlQueryEscapeGo(cleanURL)
-	headers := map[string]string{"Referer": "https://api.nexray.web.id/"}
-	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if err := fetchJSON(tctx, engine, api, headers, &r); err != nil {
-		return nil, err
-	}
-	if !r.Status || r.Result == nil {
-		return nil, fmt.Errorf("%s: respons gagal/kosong", engine)
-	}
-	audio := firstNonEmpty(r.Result.URL, r.Result.Link)
-	if audio == "" {
-		return nil, fmt.Errorf("%s: link audio tidak ditemukan", engine)
-	}
-	return &ScrapeResult{
-		Title:  firstNonEmpty(r.Result.Title, r.Result.Name),
-		Author: firstNonEmptyAny(r.Result.Artist, r.Result.Artists),
-		Items:  []ScrapeItem{{URL: audio, Thumb: firstNonEmpty(r.Result.Image, r.Result.Thumb, r.Result.Cover), Kind: KindAudio}},
-	}, nil
-}
-
-// --- musicfab (fallback) ---
+// --- musicfab (cadangan pertama) ---
 
 func musicfabFetch(ctx context.Context, trackID string) (*ScrapeResult, error) {
 	const engine = "musicfab"
@@ -137,10 +124,19 @@ func musicfabFetch(ctx context.Context, trackID string) (*ScrapeResult, error) {
 		return nil, fmt.Errorf("%s: tidak ada download URL", engine)
 	}
 	m := r.Data.Metadata
+	dl := strings.TrimSpace(m.Download)
+	switch {
+	case strings.HasPrefix(dl, "http://"), strings.HasPrefix(dl, "https://"):
+	case strings.HasPrefix(dl, "/"):
+		// API musicfab mengembalikan path relatif untuk audionya.
+		dl = "https://musicfab.io" + dl
+	default:
+		return nil, fmt.Errorf("%s: download URL tidak dikenal (%q)", engine, dl)
+	}
 	return &ScrapeResult{
 		Title:  m.Name,
 		Author: m.Artist,
-		Items:  []ScrapeItem{{URL: m.Download, Thumb: m.Image, Kind: KindAudio}},
+		Items:  []ScrapeItem{{URL: dl, Thumb: m.Image, Kind: KindAudio}},
 	}, nil
 }
 
@@ -170,13 +166,4 @@ func postJSONBody(ctx context.Context, engine, rawURL, body string, headers map[
 		return fmt.Errorf("%s: JSON invalid: %w", engine, err)
 	}
 	return nil
-}
-
-func firstNonEmptyAny(v ...any) string {
-	for _, e := range v {
-		if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
-			return s
-		}
-	}
-	return ""
 }

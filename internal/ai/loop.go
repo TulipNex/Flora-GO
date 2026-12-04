@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"wabot-go/internal/logfmt"
 	"wabot-go/internal/timex"
 )
 
@@ -150,16 +151,17 @@ func RunAgentLoop(actx *AgentContext, provider ProviderAdapter, history []Conten
 	return "", fmt.Errorf("agent loop: melebihi %d putaran tanpa jawaban final", MaxLoops)
 }
 
-// logToolFull mencatat satu eksekusi tool UTUH (format blok MESSAGE).
-// Mode ringkas (AI_LOG_FULL=0) kembali ke satu baris ala format lama.
+// logToolFull mencatat satu eksekusi tool. Mode ringkas (default) = satu baris;
+// AI_LOG_FULL=1 menampilkan blok dengan args/output utuh.
 func logToolFull(sessionKey string, tc ToolCall, output string, round int, toolMs int64, status string) {
 	if !AILogFullMode() {
-		fmt.Printf("%s │ ● TOOL %s(%s) → %s\n",
+		fmt.Println(logfmt.Paint("[AI_TOOL]", fmt.Sprintf("[%s - AI_TOOL] %s(%s) → %s %s",
 			timex.Now().Format("15:04"),
 			tc.Name,
 			compactOneLine(fmt.Sprintf("%v", tc.Args), 80),
+			status,
 			compactOneLine(output, 100),
-		)
+		)))
 		return
 	}
 	id := tc.ID
