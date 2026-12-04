@@ -14,6 +14,7 @@ import (
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"github.com/purpshell/meowcaller"
+	callrtp "github.com/purpshell/meowcaller/rtp"
 	"google.golang.org/protobuf/proto"
 
 	"wabot-go/internal/logfmt"
@@ -246,22 +247,49 @@ func (e *trackedVideoCall) startPump(aus [][]byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), videoMaxSend)
 	e.pumpCancel = cancel
 	frameDur := time.Second / videoFrameRate
+	if len(aus) > 0 {
+		// Bukti sisi kirim: frame pertama HARUS memuat IDR/SPS/PPS, karena
+		// meowcaller membuang semua AU sampai keyframe pertama lewat.
+		first := aus[0]
+		logfmt.Call("Video %s: pompa mulai, %d frame, frame pertama %d B, IDR=%v\n",
+			e.phone, len(aus), len(first), callrtp.AUHasIDR(first))
+	}
 	go func() {
 		defer cancel()
 		ticker := time.NewTicker(frameDur)
 		defer ticker.Stop()
 		i := 0
+		var sent, failed int
 		for {
 			if e.call.State() == meowcaller.CallPhaseEnded {
 				return
 			}
 			if err := e.call.SendVideoWithDuration(aus[i], frameDur); err != nil {
+				failed++
+				// Error = pipeline video belum live (belum media/relay). Log
+				// percobaan pertama + tiap 20 kegagalan, lalu coba lagi.
+				if failed == 1 || failed%20 == 0 {
+					logfmt.Call("Video %s: SendVideo belum siap (%v, percobaan %d)\n",
+						e.phone, err, failed)
+				}
 				select {
 				case <-ctx.Done():
 					return
 				case <-time.After(500 * time.Millisecond):
 					continue
 				}
+			}
+			sent++
+			if sent == 1 {
+				logfmt.Call("Video %s: frame pertama masuk pipeline kirim (%.1f KB)\n",
+					e.phone, float64(len(aus[i]))/1024)
+			} else if sent%150 == 0 {
+				inFrames, inBytes := 0, int64(0)
+				if e.sink != nil {
+					inFrames, inBytes = e.sink.stats()
+				}
+				logfmt.Call("Video %s: %d frame terkirim, %d frame / %.1f KB diterima dari peer\n",
+					e.phone, sent, inFrames, float64(inBytes)/1024)
 			}
 			i = (i + 1) % len(aus)
 			select {

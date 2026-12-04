@@ -13,10 +13,14 @@ package ai
 //   at   : putaran=1 sesi=...
 //   ...
 //
-// Saklar AI_LOG_FULL: "1"/kosong = penuh (default, sesuai permintaan);
-// "0" = kembali ringkas ala compactOneLine (darurat banjir log).
-// Gambar (ImageBytes) tidak pernah di-dump — cukup catat ukurannya.
-// API key tidak pernah dicatat (hanya di header HTTP, bukan body yang di-log).
+// Saklar AI_LOG_FULL: default RINGKAS — satu baris per giliran dan per tool,
+// supaya terminal tidak dibanjiri system prompt + riwayat tiap putaran.
+// "1"/"true"/"on" memulihkan dump penuh (AI_TURN/AI_REQ/AI_RESP/AI_TOOL/AI_SIDE);
+// "0"/kosong = ringkas. Gambar (ImageBytes) tidak pernah di-dump — cukup
+// ukurannya. API key tidak pernah dicatat (hanya di header HTTP).
+//
+// Riwayat perubahan: mode penuh dulu default atas permintaan owner, lalu
+// diubah ke ringkas (Des 2026) setelah dump prompt membanjiri console panel.
 
 import (
 	"encoding/json"
@@ -29,7 +33,16 @@ import (
 )
 
 // aiLogFull dibaca sekali saat start dari env.
-var aiLogFull = os.Getenv("AI_LOG_FULL") != "0"
+var aiLogFull = isFullLogEnv(os.Getenv("AI_LOG_FULL"))
+
+// isFullLogEnv true hanya untuk nilai yang jelas meminta dump penuh.
+func isFullLogEnv(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
 
 // AILogFullMode mengembalikan true bila mode log penuh aktif.
 func AILogFullMode() bool {

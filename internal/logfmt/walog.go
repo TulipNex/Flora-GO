@@ -42,10 +42,21 @@ func (l *waBridgeLogger) outputf(level, msg string, args ...any) {
 		return
 	}
 	text := fmt.Sprintf(msg, args...)
+	if isBenignLibraryNoise(text) {
+		return
+	}
 	fmt.Println(PaintCode(waLevelColor(level), fmt.Sprintf("[%s - %s]",
 		timex.Now().Format("15:04"), strings.ToUpper(l.mod))))
 	fmt.Printf("level : %s\ncontent :\n%s\n", level, text)
 	fmt.Println(Divider())
+}
+
+// isBenignLibraryNoise membuang peringatan library yang bukan kegagalan tapi
+// membanjiri terminal: "Node handling took 9.7s for <stanza ...>" dicetak
+// setiap kali satu giliran AI lolos ambang lambat, lengkap dengan stanza XML
+// ribuan karakter. Waktu proses lambat sudah terlihat dari log AI_TURN.
+func isBenignLibraryNoise(text string) bool {
+	return strings.HasPrefix(text, "Node handling took ")
 }
 
 // waLevelColor memetakan level ke warna header (konsisten palet logfmt:

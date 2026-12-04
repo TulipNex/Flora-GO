@@ -160,15 +160,16 @@ func StartLogger() {
 		defer ticker.Stop()
 		for range ticker.C {
 			s := SnapshotNow()
-			fmt.Printf("metrics: msg=%d cmd=%d ai=%d(err=%d) dl=%d(err=%d) dbErr=%d\n",
+			line := fmt.Sprintf("metrics: msg=%d cmd=%d ai=%d(err=%d) dl=%d(err=%d) dbErr=%d",
 				s.Messages, s.Commands, s.AICalls, s.AIErrors, s.Downloads, s.DLErrors, s.DBErrors)
 			if len(s.TopCommands) > 0 {
 				parts := make([]string, 0, len(s.TopCommands))
 				for _, c := range s.TopCommands {
 					parts = append(parts, fmt.Sprintf("%s=%d", c.Name, c.Count))
 				}
-				fmt.Printf("metrics: topcmd: %s\n", strings.Join(parts, " "))
+				line += " topcmd: " + strings.Join(parts, " ")
 			}
+			fmt.Println(line)
 		}
 	}()
 }

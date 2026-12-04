@@ -242,12 +242,28 @@ func downloadSpotifyAndSend(ctx context.Context, mctx *store.MessageContext, raw
 		logfmt.Warn("downloader: semua scraper gagal (%v)\n", err)
 		return err
 	}
-	return sendScrapeResult(ctx, mctx, res, status)
+	// Satu baris penanda engine: tanpa ini tidak terlihat apakah spotisaver
+	// dipakai atau waterfall jatuh ke musicfab/gateway.
+	logfmt.Info("spotify: engine=%s\n", res.Source)
+	if serr := sendScrapeResult(ctx, mctx, res, status); serr != nil {
+		// Link CDN spotisaver hanya berlaku ±16 menit dan bisa dipindah host
+		// setelah job lain, sementara hasil fetch di-cache 5 menit. Bila
+		// unduhan dari hasil cache gagal, ulangi SEKALI dengan hasil segar
+		// (rantai penuh, jadi bisa juga jatuh ke musicfab/gateway).
+		if res.Source == "spotisaver" {
+			if fresh, ferr := external.FetchSpotifyFresh(ctx, rawURL); ferr == nil {
+				logfmt.Warn("spotify: unduhan spotisaver gagal (%v), ulangi dengan hasil segar (%s)\n", serr, fresh.Source)
+				return sendScrapeResult(ctx, mctx, fresh, status)
+			}
+		}
+		return serr
+	}
+	return nil
 }
 
 // startSpotifyTrackDownload mengunduh satu track hasil pencarian via jalur
-// download lama (nexray → musicfab → universal). Konsumsi dlSem + status
-// seperti handleDownload.
+// download lama (spotisaver → musicfab → Flora Gateway). Konsumsi dlSem +
+// status seperti handleDownload.
 func startSpotifyTrackDownload(mctx *store.MessageContext, track external.SpotifyTrack) {
 	bg := context.Background()
 	p := spotifyPlatform()

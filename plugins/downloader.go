@@ -83,6 +83,7 @@ var dlPlatforms = []dlPlatform{
 	{command: "twitter", aliases: []string{"x", "tw"}, desc: "Download video X/Twitter (.twitter <url>)", hosts: []string{"x.com", "twitter.com"}},
 	{command: "facebook", aliases: []string{"fb"}, desc: "Download video Facebook (.facebook <url>)", hosts: []string{"facebook.com", "fb.watch"}},
 	{command: "pinterest", aliases: []string{"pin"}, desc: "Download pin Pinterest (.pinterest <url>)", hosts: []string{"pinterest.com", "pin.it"}},
+	{command: "threads", aliases: []string{"th"}, desc: "Download media Threads (.threads <url>)", hosts: []string{"threads.com", "threads.net"}},
 	{command: "spotify", aliases: []string{"sp"}, desc: "Download audio Spotify (.spotify <url/judul>)", hosts: []string{"open.spotify.com", "spotify.link"}, audio: true},
 }
 
@@ -133,6 +134,8 @@ func dlPlatformTitle(cmd string) string {
 		return "Facebook"
 	case "pinterest":
 		return "Pinterest"
+	case "threads":
+		return "Threads"
 	case "spotify":
 		return "Spotify"
 	default:
@@ -163,6 +166,9 @@ func dlHelp(p dlPlatform) string {
 	sampleURL := "https://www." + p.hosts[0] + "/..."
 	if p.command == "tiktok" {
 		sampleURL = "https://www.tiktok.com/@user/video/123"
+	}
+	if p.command == "threads" {
+		sampleURL = "https://www.threads.com/@user/post/123"
 	}
 	return Help(HelpSpec{
 		Title:   title,
@@ -321,6 +327,10 @@ func fetchScraper(ctx context.Context, p *dlPlatform, rawURL string, audioOnly b
 		return external.FetchFacebook(ctx, rawURL)
 	case "pinterest":
 		return external.FetchPinterest(ctx, rawURL)
+	case "threads":
+		// Parser Threads hanya ada di Flora Gateway (SSR reuse parser
+		// Instagram/Polaris); bot tidak menyimpan adapter lokalnya.
+		return external.FloraFetchDownloader(ctx, "threads", rawURL)
 	default:
 		return nil, fmt.Errorf("platform %s belum punya adapter", p.command)
 	}
