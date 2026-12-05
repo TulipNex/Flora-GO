@@ -6,9 +6,11 @@ import (
 	"strings"
 	"time"
 
+	"wabot-go/internal/config"
 	"wabot-go/internal/external"
 	"wabot-go/internal/identity"
 	"wabot-go/internal/logfmt"
+	"wabot-go/internal/messaging"
 	"wabot-go/internal/store"
 
 	whatsmeow "github.com/polymorfa/hypermeow"
@@ -212,9 +214,33 @@ func resolveSpotifyMeta(ctx context.Context, rawURL string, hint *external.Spoti
 	return meta
 }
 
-// sendSpotifyCover mengunduh cover art + mengirimnya sebagai foto dengan
-// caption. Gagal di titik mana pun = skip DIAM-DIAM (log saja), pemanggil
-// langsung lanjut ke audio — sesuai keputusan owner.
+// Prefix id tombol lirik pada cover unduhan Spotify. Bentuknya sejajar dengan
+// kartu Shazam: track ID Spotify ditanam di id, jadi tap tidak bergantung
+// pending/TTL — daftar lirik baru dibuat saat tombol ditekan.
+const (
+	spotifyLyricPlainPrefix  = "spotify:lrc:"
+	spotifyLyricSyncedPrefix = "spotify:lrcs:"
+)
+
+// spotifyCoverButtons merakit tombol lirik untuk cover unduhan. Kosong bila
+// track ID tidak valid: tanpa ID query lrclib tidak bisa dibangun.
+func spotifyCoverButtons(id string) []messaging.NFButton {
+	id = strings.TrimSpace(id)
+	if !shazamTrackIDRe.MatchString(id) {
+		return nil
+	}
+	return []messaging.NFButton{
+		messaging.QuickReply(spotifyLyricPlainPrefix+id, "Lirik plain"),
+		messaging.QuickReply(spotifyLyricSyncedPrefix+id, "Lirik sinkron"),
+	}
+}
+
+// sendSpotifyCover mengunduh cover art + mengirimnya sebagai SATU bubble
+// album art: header gambar + caption + 2 tombol lirik (bila track ID ada),
+// pola yang sama dengan kartu Shazam. Tanpa track ID / upload header gagal =
+// fallback foto + caption biasa (perilaku lama). Gagal di titik mana pun tetap
+// skip DIAM-DIAM (log saja), pemanggil langsung lanjut ke audio — audio tetap
+// bubble terakhir dan album art hanya tampil sekali.
 func sendSpotifyCover(ctx context.Context, mctx *store.MessageContext, meta *external.SpotifyTrack) {
 	if meta == nil || strings.TrimSpace(meta.CoverURL) == "" {
 		return
@@ -224,18 +250,38 @@ func sendSpotifyCover(ctx context.Context, mctx *store.MessageContext, meta *ext
 		logfmt.Warn("spotify: unduh cover gagal (%v)\n", err)
 		return
 	}
-	if serr := sendDlBytesImage(ctx, mctx, data, formatSpotifyCaption(meta)); serr != nil {
+	caption := formatSpotifyCaption(meta)
+	btns := spotifyCoverButtons(meta.ID)
+	if len(btns) > 0 {
+		if im, uerr := messaging.UploadImageMessage(ctx, mctx.Client, data); uerr == nil {
+			t := messaging.NFText{Body: caption, Footer: config.BotName, HeaderImage: im}
+			if serr := messaging.SendNativeFlow(ctx, mctx, t, "spotify-cover", caption, btns...); serr == nil {
+				return
+			} else {
+				logfmt.Warn("spotify: kirim cover bertombol gagal (%v)\n", serr)
+			}
+		} else {
+			logfmt.Warn("spotify: upload cover header gagal (%v)\n", uerr)
+		}
+	}
+	if serr := sendDlBytesImage(ctx, mctx, data, caption); serr != nil {
 		logfmt.Warn("spotify: kirim cover gagal (%v)\n", serr)
 	}
 }
 
-// downloadSpotifyAndSend adalah jalur khusus Spotify: cover+caption DULU,
-// audio KEMUDIAN. Dipakai URL langsung, pilihan pencarian, dan autodownload
-// (semuanya bermuara di downloadAndSend). hint diisi dari track pending bila
-// ada (hemat fetch), nil untuk URL langsung/autodownload.
-func downloadSpotifyAndSend(ctx context.Context, mctx *store.MessageContext, rawURL string, p *dlPlatform, audioOnly bool, status types.MessageID, hint *external.SpotifyTrack) error {
-	if meta := resolveSpotifyMeta(ctx, rawURL, hint); meta != nil {
-		sendSpotifyCover(ctx, mctx, meta)
+// downloadSpotifyAndSend adalah jalur khusus Spotify: cover+caption DULU
+// (bila sendCover), audio KEMUDIAN. Dipakai URL langsung, pilihan pencarian,
+// dan autodownload (semuanya bermuara di downloadAndSend). hint diisi dari
+// track pending bila ada (hemat fetch), nil untuk URL langsung/autodownload.
+//
+// sendCover=false dipakai kartu Shazam: album art sudah dikirim sebagai header
+// kartu, jadi jalur unduhan tidak boleh mengirim cover kedua — sekaligus
+// melewati resolveSpotifyMeta (tidak ada yang membutuhkannya di sana).
+func downloadSpotifyAndSend(ctx context.Context, mctx *store.MessageContext, rawURL string, p *dlPlatform, audioOnly bool, status types.MessageID, hint *external.SpotifyTrack, sendCover bool) error {
+	if sendCover {
+		if meta := resolveSpotifyMeta(ctx, rawURL, hint); meta != nil {
+			sendSpotifyCover(ctx, mctx, meta)
+		}
 	}
 	res, err := fetchScraper(ctx, p, rawURL, audioOnly)
 	if err != nil {
@@ -284,7 +330,7 @@ func startSpotifyTrackDownload(mctx *store.MessageContext, track external.Spotif
 		return
 	}
 	rawURL := "https://open.spotify.com/track/" + track.ID
-	if rerr := downloadSpotifyAndSend(bg, mctx, rawURL, p, true, status, &track); rerr != nil {
+	if rerr := downloadSpotifyAndSend(bg, mctx, rawURL, p, true, status, &track, true); rerr != nil {
 		logfmt.Warn("spotify: unduh track gagal (%v)\n", rerr)
 		_ = store.ReplyText(bg, mctx, "Gagal mengunduh lagu, coba lagi sebentar.")
 	}

@@ -14,7 +14,8 @@ import (
 )
 
 // TestShazamTrackCaptionBersih memastikan kartu hasil tidak lagi memuat link
-// Spotify maupun instruksi manual ("unduh", ".sp").
+// Spotify maupun instruksi manual ("unduh", ".sp"). Saat kartu memuat tombol
+// lirik, hint ".lrc" juga tidak boleh muncul; tanpa tombol, hint itu tetap.
 func TestShazamTrackCaptionBersih(t *testing.T) {
 	track := &external.ShazamTrack{
 		Title:       "Bohemian Rhapsody",
@@ -24,47 +25,67 @@ func TestShazamTrackCaptionBersih(t *testing.T) {
 		Genres:      "Rock",
 		HasLyrics:   true,
 	}
-	got := shazamTrackCaption(track)
+	got := shazamTrackCaption(track, true)
 
-	for _, bad := range []string{"Spotify", "spotify", "unduh", ".sp ", ".shazam", "open.spotify.com"} {
+	for _, bad := range []string{"Spotify", "spotify", "unduh", ".sp ", ".shazam", "open.spotify.com", ".lrc"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("caption masih memuat %q:\n%s", bad, got)
 		}
 	}
-	for _, want := range []string{"Bohemian Rhapsody", "Queen", "A Night at the Opera", "1975", "Rock", ".lrc"} {
+	for _, want := range []string{"Bohemian Rhapsody", "Queen", "A Night at the Opera", "1975", "Rock", "Lirik tersedia"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("caption kehilangan %q:\n%s", want, got)
 		}
 	}
+
+	// Tanpa tombol lirik (mis. track tanpa Spotify): hint command tetap ada.
+	got = shazamTrackCaption(track, false)
+	if !strings.Contains(got, ".lrc") {
+		t.Errorf("caption tanpa tombol lirik kehilangan hint .lrc:\n%s", got)
+	}
 }
 
-// TestShazamTrackButton memastikan pilihan tombol: track Spotify → quick_reply
-// "Unduh" membawa track ID; tanpa track → cta_url "Buka Spotify".
-func TestShazamTrackButton(t *testing.T) {
-	btn, ok := shazamTrackButton("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC", true)
+// TestShazamTrackButtons memastikan pilihan tombol: track Spotify → tiga
+// quick_reply (Unduh + Lirik plain + Lirik sinkron) membawa track ID; tanpa
+// track → satu cta_url "Buka Spotify".
+func TestShazamTrackButtons(t *testing.T) {
+	const trackID = "4uLU6hMCjMI75M1A2tKUQC"
+	btns, ok := shazamTrackButtons("https://open.spotify.com/track/"+trackID, true)
 	if !ok {
-		t.Fatal("tombol Unduh tidak terbentuk")
+		t.Fatal("tombol kartu tidak terbentuk")
 	}
-	if btn.Name != messaging.NFQuickReply {
-		t.Fatalf("nama tombol = %q, mau %q", btn.Name, messaging.NFQuickReply)
+	wantIDs := []string{
+		shazamTapPrefix + trackID,
+		shazamLyricPlainPrefix + trackID,
+		shazamLyricSyncedPrefix + trackID,
 	}
-	params, _ := btn.Params.(map[string]string)
-	if params["display_text"] != "Unduh" {
-		t.Errorf("display = %q", params["display_text"])
+	wantLabels := []string{"Unduh", "Lirik plain", "Lirik sinkron"}
+	if len(btns) != len(wantIDs) {
+		t.Fatalf("jumlah tombol = %d, mau %d", len(btns), len(wantIDs))
 	}
-	if want := shazamTapPrefix + "4uLU6hMCjMI75M1A2tKUQC"; params["id"] != want {
-		t.Errorf("id = %q, mau %q", params["id"], want)
+	for i, btn := range btns {
+		if btn.Name != messaging.NFQuickReply {
+			t.Errorf("tombol %d nama = %q, mau %q", i, btn.Name, messaging.NFQuickReply)
+			continue
+		}
+		params, _ := btn.Params.(map[string]string)
+		if params["display_text"] != wantLabels[i] {
+			t.Errorf("tombol %d display = %q, mau %q", i, params["display_text"], wantLabels[i])
+		}
+		if params["id"] != wantIDs[i] {
+			t.Errorf("tombol %d id = %q, mau %q", i, params["id"], wantIDs[i])
+		}
 	}
 
 	search := shazamSpotifySearchURL("AC/DC", "Back In Black")
-	btn, ok = shazamTrackButton(search, false)
-	if !ok {
-		t.Fatal("tombol Buka Spotify tidak terbentuk")
+	btns, ok = shazamTrackButtons(search, false)
+	if !ok || len(btns) != 1 {
+		t.Fatalf("tombol Buka Spotify = (%d,%v), mau (1,true)", len(btns), ok)
 	}
-	if btn.Name != messaging.NFCTAURL {
-		t.Fatalf("nama tombol = %q, mau %q", btn.Name, messaging.NFCTAURL)
+	if btns[0].Name != messaging.NFCTAURL {
+		t.Fatalf("nama tombol = %q, mau %q", btns[0].Name, messaging.NFCTAURL)
 	}
-	params, _ = btn.Params.(map[string]string)
+	params, _ := btns[0].Params.(map[string]string)
 	if params["display_text"] != "Buka Spotify" {
 		t.Errorf("display = %q", params["display_text"])
 	}
@@ -72,11 +93,68 @@ func TestShazamTrackButton(t *testing.T) {
 		t.Errorf("url = %q, mau %q", params["url"], search)
 	}
 
-	if _, ok := shazamTrackButton("", false); ok {
+	if _, ok := shazamTrackButtons("", false); ok {
 		t.Error("link kosong seharusnya tidak menghasilkan tombol")
 	}
-	if _, ok := shazamTrackButton("https://open.spotify.com/track/id-aneh!", true); ok {
-		t.Error("track ID tidak valid seharusnya tidak menghasilkan tombol Unduh")
+	if _, ok := shazamTrackButtons("https://open.spotify.com/track/id-aneh!", true); ok {
+		t.Error("track ID tidak valid seharusnya tidak menghasilkan tombol")
+	}
+}
+
+// TestLrcButtonTap memastikan prefix tombol lirik dari kartu Shazam DAN cover
+// Spotify terurai ke mode yang benar, dan tombol lain (Unduh/pdfmerge) tidak
+// ikut tertangkap.
+func TestLrcButtonTap(t *testing.T) {
+	const trackID = "4uLU6hMCjMI75M1A2tKUQC"
+	cases := []struct {
+		id   string
+		mode lrcMode
+	}{
+		{shazamLyricPlainPrefix + trackID, lrcPlain},
+		{shazamLyricSyncedPrefix + trackID, lrcSynced},
+		{spotifyLyricPlainPrefix + trackID, lrcPlain},
+		{spotifyLyricSyncedPrefix + trackID, lrcSynced},
+	}
+	for _, c := range cases {
+		mode, id, ok := lrcButtonTap(c.id)
+		if !ok || id != trackID || mode != c.mode {
+			t.Errorf("tap %q = (%v,%q,%v), mau (%v,%q,true)", c.id, mode, id, ok, c.mode, trackID)
+		}
+	}
+	for _, other := range []string{shazamTapPrefix + trackID, "pdfmerge:gabung", "spotify:pick:1", ""} {
+		if _, _, ok := lrcButtonTap(other); ok {
+			t.Errorf("id %q seharusnya bukan tombol lirik", other)
+		}
+	}
+}
+
+// TestSpotifyCoverButtons memastikan cover unduhan Spotify membawa dua tombol
+// lirik saat track ID valid, dan tidak ada tombol saat ID kosong/rusak.
+func TestSpotifyCoverButtons(t *testing.T) {
+	const trackID = "4uLU6hMCjMI75M1A2tKUQC"
+	btns := spotifyCoverButtons(trackID)
+	if len(btns) != 2 {
+		t.Fatalf("jumlah tombol = %d, mau 2", len(btns))
+	}
+	wantIDs := []string{spotifyLyricPlainPrefix + trackID, spotifyLyricSyncedPrefix + trackID}
+	wantLabels := []string{"Lirik plain", "Lirik sinkron"}
+	for i, btn := range btns {
+		if btn.Name != messaging.NFQuickReply {
+			t.Errorf("tombol %d nama = %q, mau %q", i, btn.Name, messaging.NFQuickReply)
+			continue
+		}
+		params, _ := btn.Params.(map[string]string)
+		if params["display_text"] != wantLabels[i] {
+			t.Errorf("tombol %d display = %q, mau %q", i, params["display_text"], wantLabels[i])
+		}
+		if params["id"] != wantIDs[i] {
+			t.Errorf("tombol %d id = %q, mau %q", i, params["id"], wantIDs[i])
+		}
+	}
+	for _, bad := range []string{"", "id-aneh!"} {
+		if got := spotifyCoverButtons(bad); len(got) != 0 {
+			t.Errorf("id %q seharusnya tidak menghasilkan tombol, dapat %d", bad, len(got))
+		}
 	}
 }
 

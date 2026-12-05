@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"wabot-go/internal/config"
 	"wabot-go/internal/external"
 	"wabot-go/internal/logfmt"
 	"wabot-go/internal/messaging"
@@ -28,7 +29,13 @@ const shazamMaxMediaBytes = 100 << 20
 
 // Prefix id tombol kartu hasil. Track ID Spotify ditanam di id tombol supaya
 // tap tidak bergantung pending store/TTL (22 karakter, jauh di bawah batas id).
-const shazamTapPrefix = "shazam:dl:"
+// Ketiga tombol hidup di SATU bubble kartu (album art + Unduh + 2 tombol
+// lirik), jadi art tidak pernah dikirim dua kali.
+const (
+	shazamTapPrefix         = "shazam:dl:"
+	shazamLyricPlainPrefix  = "shazam:lrc:"
+	shazamLyricSyncedPrefix = "shazam:lrcs:"
+)
 
 // shazamHeaderSide = sisi maksimum cover yang diunggah sebagai header kartu.
 const shazamHeaderSide = 640
@@ -144,8 +151,9 @@ func shazamDoRecognize(ctx context.Context, mctx *store.MessageContext) {
 	shazamSendTrack(ctx, mctx, track)
 }
 
-// shazamDoDownloadUnduh mengunduh URL track via jalur Spotify (cover+caption+
-// audio — identik .sp <url>). Dipanggil dari tombol "Unduh".
+// shazamDoDownloadUnduh mengunduh URL track via jalur Spotify. Berbeda dari
+// .sp <url>: cover TIDAK dikirim lagi (album art sudah tampil di kartu hasil),
+// jadi urutannya status → audio. Dipanggil dari tombol "Unduh".
 func shazamDoDownloadUnduh(ctx context.Context, mctx *store.MessageContext, rawURL string) {
 	p := spotifyPlatform()
 	if p == nil {
@@ -164,7 +172,7 @@ func shazamDoDownloadUnduh(ctx context.Context, mctx *store.MessageContext, rawU
 		logfmt.Warn("shazam: gagal kirim status (%v)\n", err)
 		return
 	}
-	if rerr := downloadSpotifyAndSend(ctx, mctx, rawURL, p, true, status, nil); rerr != nil {
+	if rerr := downloadSpotifyAndSend(ctx, mctx, rawURL, p, true, status, nil, false); rerr != nil {
 		logfmt.Warn("shazam: unduh lagu gagal (%v)\n", rerr)
 		_ = store.ReplyText(ctx, mctx, "Gagal mengunduh lagu, coba lagi sebentar.")
 	}
@@ -207,29 +215,37 @@ func shazamSpotifyLink(ctx context.Context, t *external.ShazamTrack) (string, bo
 	return shazamSpotifySearchURL(t.Title, t.Artist), false
 }
 
-// shazamTrackButton memilih tombol kartu hasil:
-//   - track Spotify ada → quick_reply "Unduh" (id membawa track ID),
+// shazamTrackButtons memilih tombol kartu hasil:
+//   - track Spotify ada → quick_reply "Unduh", "Lirik plain", "Lirik sinkron"
+//     (ketiganya membawa track ID di id tombol),
 //   - tidak ada → cta_url "Buka Spotify" ke halaman pencarian.
 //
-// ok=false bila link kosong (kartu dikirim tanpa tombol).
-func shazamTrackButton(link string, direct bool) (messaging.NFButton, bool) {
+// ok=false bila link kosong (kartu dikirim tanpa tombol). Tombol lirik hanya
+// ikut saat ada track Spotify: tanpa track ID, query lrclib tidak bisa
+// dibangun tanpa pending store.
+func shazamTrackButtons(link string, direct bool) ([]messaging.NFButton, bool) {
 	if direct {
 		id := strings.TrimPrefix(link, "https://open.spotify.com/track/")
-		if link == "https://open.spotify.com/track/"+id && shazamTrackIDRe.MatchString(id) {
-			return messaging.QuickReply(shazamTapPrefix+id, "Unduh"), true
+		if link != "https://open.spotify.com/track/"+id || !shazamTrackIDRe.MatchString(id) {
+			// Link "langsung" tapi bentuknya rusak: jangan kirim tombol mati.
+			return nil, false
 		}
-		// Link "langsung" tapi bentuknya rusak: jangan kirim tombol mati.
-		return messaging.NFButton{}, false
+		return []messaging.NFButton{
+			messaging.QuickReply(shazamTapPrefix+id, "Unduh"),
+			messaging.QuickReply(shazamLyricPlainPrefix+id, "Lirik plain"),
+			messaging.QuickReply(shazamLyricSyncedPrefix+id, "Lirik sinkron"),
+		}, true
 	}
 	if strings.TrimSpace(link) == "" {
-		return messaging.NFButton{}, false
+		return nil, false
 	}
-	return messaging.CTAURL("Buka Spotify", link), true
+	return []messaging.NFButton{messaging.CTAURL("Buka Spotify", link)}, true
 }
 
 // shazamTrackCaption membangun isi kartu hasil (tanpa link Spotify — link
-// sudah diwakili tombol).
-func shazamTrackCaption(t *external.ShazamTrack) string {
+// sudah diwakili tombol). lyricButtons=true berarti kartu memuat tombol lirik,
+// jadi tidak perlu lagi menyuruh user mengetik .lrc.
+func shazamTrackCaption(t *external.ShazamTrack, lyricButtons bool) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "*%s*\n", firstNonEmptyShazam(t.Title))
 	fmt.Fprintf(&sb, "> Artis : %s\n", firstNonEmptyShazam(t.Artist))
@@ -239,7 +255,11 @@ func shazamTrackCaption(t *external.ShazamTrack) string {
 		fmt.Fprintf(&sb, "> Genre : %s\n", t.Genres)
 	}
 	if t.HasLyrics {
-		sb.WriteString("\n_Lirik tersedia — cari via .lrc <judul>_")
+		if lyricButtons {
+			sb.WriteString("\n_Lirik tersedia — pilih tombol di bawah_")
+		} else {
+			sb.WriteString("\n_Lirik tersedia — cari via .lrc <judul>_")
+		}
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -322,12 +342,15 @@ func shazamSpotifyOEmbedCover(ctx context.Context, trackID string) (string, erro
 }
 
 // shazamSendTrack mengirim kartu hasil sebagai SATU bubble bertombol dengan
-// cover sebagai header gambar (ImageMessage hasil upload). Fail-soft tetap
-// satu bubble: header gagal → bubble teks + tombol yang sama; bubble gagal
-// total → teks saja.
+// cover sebagai header gambar (ImageMessage hasil upload). Tombol Unduh DAN
+// kedua tombol lirik menempel di bubble ini — album art tidak dikirim lagi
+// saat unduhan, karena kartu inilah satu-satunya tempat art tampil. Fail-soft
+// tetap satu bubble: header gagal → bubble teks + tombol yang sama; bubble
+// gagal total → teks saja.
 func shazamSendTrack(ctx context.Context, mctx *store.MessageContext, track *external.ShazamTrack) {
 	link, direct := shazamSpotifyLink(ctx, track)
-	caption := shazamTrackCaption(track)
+	btns, hasBtns := shazamTrackButtons(link, direct)
+	caption := shazamTrackCaption(track, hasBtns && direct)
 
 	var spotifyID string
 	if direct {
@@ -335,11 +358,11 @@ func shazamSendTrack(ctx context.Context, mctx *store.MessageContext, track *ext
 	}
 	cover := shazamFetchCover(ctx, track.Cover, spotifyID)
 
-	if btn, ok := shazamTrackButton(link, direct); ok {
+	if hasBtns {
 		send := func(t messaging.NFText) error {
-			return messaging.SendNativeFlow(ctx, mctx, t, "shazam-track", caption, btn)
+			return messaging.SendNativeFlow(ctx, mctx, t, "shazam-track", caption, btns...)
 		}
-		t := messaging.NFText{Body: caption, Footer: "Flora Go"}
+		t := messaging.NFText{Body: caption, Footer: config.BotName}
 		if len(cover) > 0 {
 			// Header native_flow harus ImageMessage hasil upload; JPEGThumbnail
 			// saja diabaikan klien (header jadi kosong).
@@ -356,7 +379,7 @@ func shazamSendTrack(ctx context.Context, mctx *store.MessageContext, track *ext
 		}
 		// Ulang tanpa header gambar: tombol tetap sampai ke user.
 		if t.HeaderImage != nil {
-			if err := send(messaging.NFText{Body: caption, Footer: "Flora Go"}); err == nil {
+			if err := send(messaging.NFText{Body: caption, Footer: config.BotName}); err == nil {
 				return
 			}
 		}
@@ -365,16 +388,20 @@ func shazamSendTrack(ctx context.Context, mctx *store.MessageContext, track *ext
 	_ = store.ReplyText(ctx, mctx, caption)
 }
 
-// CheckShazamButtonTap mencegat tap tombol kartu hasil ("shazam:dl:<trackID>")
-// lalu menjalankan unduhan. true = ditangani (setop, jangan ke AI).
+// CheckShazamButtonTap mencegat tap tombol "Unduh" pada kartu hasil
+// ("shazam:dl:<trackID>"). Tombol lirik di kartu yang sama ditangani jalur
+// bersama CheckLrcButtonTap. true = ditangani (setop, jangan ke AI).
 func CheckShazamButtonTap(client *whatsmeow.Client, evt *events.Message) bool {
 	id, ok := nativeFlowTapID(evt)
-	if !ok || !strings.HasPrefix(id, shazamTapPrefix) {
+	if !ok {
+		return false
+	}
+	ctx := context.Background()
+	mctx := &store.MessageContext{Client: client, Chat: evt.Info.Chat, Sender: evt.Info.Sender, RawEvt: evt}
+	if !strings.HasPrefix(id, shazamTapPrefix) {
 		return false
 	}
 	trackID := strings.TrimSpace(strings.TrimPrefix(id, shazamTapPrefix))
-	ctx := context.Background()
-	mctx := &store.MessageContext{Client: client, Chat: evt.Info.Chat, Sender: evt.Info.Sender, RawEvt: evt}
 	if !shazamTrackIDRe.MatchString(trackID) {
 		_ = store.ReplyText(ctx, mctx, "Tombol unduh tidak valid, kenali lagunya ulang.")
 		return true
