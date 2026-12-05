@@ -96,7 +96,7 @@ func handleJadibot(ctx context.Context, mctx *store.MessageContext) error {
 // wrapCloneEvents membungkus event handler standar dengan log debug khusus
 // clone (prefix [jadibot <nomor>]): PairSuccess/PairError/Connected/
 // Disconnected/LoggedOut. Tanpa ini, kegagalan pairing sunyi total di
-// console dan mustahil didiagnosis — kejadian persis kasus 6283853531950.
+// console dan mustahil didiagnosis — kejadian persis kasus 6281234567890.
 func wrapCloneEvents(phone string, client *whatsmeow.Client, base func(interface{})) func(interface{}) {
 	return func(rawEvt interface{}) {
 		switch evt := rawEvt.(type) {

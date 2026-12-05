@@ -43,7 +43,7 @@ func TestOwnerNumberAlt(t *testing.T) {
 	config.OwnerNumbers = []string{"628123456789"}
 	defer func() { config.OwnerNumbers = old }()
 
-	lid := types.NewJID("100000000000000", types.HiddenUserServer)
+	lid := types.NewJID("123456789012345", types.HiddenUserServer)
 	pn := types.NewJID("628123456789", types.DefaultUserServer)
 
 	num, ok := OwnerNumber(context.Background(), nil, lid, pn)

@@ -111,7 +111,7 @@ func TestSprIsTargetToken(t *testing.T) {
 }
 
 func sprTestEntry() (*sprEntry, types.JID, types.JID) {
-	target := types.NewJID("249348621369556", types.HiddenUserServer)
+	target := types.NewJID("333333333333333", types.HiddenUserServer)
 	other := types.NewJID("111111111111111", types.HiddenUserServer)
 	e := &sprEntry{
 		targets:  sprRememberTargetUsers(nil, []types.JID{target}),
@@ -123,7 +123,7 @@ func sprTestEntry() (*sprEntry, types.JID, types.JID) {
 }
 
 func TestSprRetryNonTargetGetsDecoyWithoutSKDM(t *testing.T) {
-	chat := types.NewJID("120363431832768630", types.GroupServer)
+	chat := types.NewJID("120363000000000000", types.GroupServer)
 	e, _, other := sprTestEntry()
 	id := types.MessageID("TESTMSG001")
 	sprMu.Lock()
@@ -155,7 +155,7 @@ func TestSprRetryNonTargetGetsDecoyWithoutSKDM(t *testing.T) {
 }
 
 func TestSprRetryTargetKeepsOriginalWithSKDM(t *testing.T) {
-	chat := types.NewJID("120363431832768630", types.GroupServer)
+	chat := types.NewJID("120363000000000000", types.GroupServer)
 	e, target, _ := sprTestEntry()
 	id := types.MessageID("TESTMSG002")
 	sprMu.Lock()
@@ -187,7 +187,7 @@ func TestSprRetryTargetKeepsOriginalWithSKDM(t *testing.T) {
 }
 
 func TestSprRetryUnknownMessageIgnored(t *testing.T) {
-	chat := types.NewJID("120363431832768630", types.GroupServer)
+	chat := types.NewJID("120363000000000000", types.GroupServer)
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("x")}}
 	receipt := &events.Receipt{MessageSource: types.MessageSource{Chat: chat, Sender: types.NewJID("1", types.HiddenUserServer)}}
 	done, _ := sprHandleRetry(receipt, types.MessageID("BUKAN-SPR"), msg)
@@ -200,7 +200,7 @@ func TestSprRetryUnknownMessageIgnored(t *testing.T) {
 }
 
 func TestSprRetryNonTargetNoDecoyRejected(t *testing.T) {
-	chat := types.NewJID("120363431832768630", types.GroupServer)
+	chat := types.NewJID("120363000000000000", types.GroupServer)
 	e, _, other := sprTestEntry()
 	e.hasDecoy = false
 	e.decoy = nil

@@ -12,7 +12,7 @@ func TestParseIDArg(t *testing.T) {
 	if jid, err := parseIDArg("6281234567890"); err != nil || jid.Server != types.DefaultUserServer || jid.User != "6281234567890" {
 		t.Errorf("nomor polos: got %v err=%v", jid, err)
 	}
-	if jid, err := parseIDArg("100000000000000@lid"); err != nil || jid.Server != types.HiddenUserServer {
+	if jid, err := parseIDArg("123456789012345@lid"); err != nil || jid.Server != types.HiddenUserServer {
 		t.Errorf("JID lid: got %v err=%v", jid, err)
 	}
 	if _, err := parseIDArg("   "); err == nil {
