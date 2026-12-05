@@ -19,7 +19,7 @@ const (
 
 var (
 	// OwnerNumbers adalah daftar nomor WhatsApp owner, format internasional,
-	// TANPA tanda "+", TANPA spasi/strip. Contoh: "6283853531950".
+	// TANPA tanda "+", TANPA spasi/strip. Contoh: "6281234567890".
 	// Dibaca MURNI dari .env (OWNER_NUMBERS=..., pisah koma) — tidak ada
 	// fallback hardcoded: .env kosong berarti TIDAK ADA owner, dan main.go
 	// menolak start (fail-fast) supaya bot tidak jalan pincang tanpa admin.

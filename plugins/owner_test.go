@@ -13,8 +13,8 @@ import (
 // ownerPN adalah nomor owner fiktif untuk tes; LID di bawah dipetakan
 // kepadanya lewat SenderAlt (skenario DM mode-LID).
 const (
-	ownerPN  = "6285324023198"
-	ownerLID = "221203734204662"
+	ownerPN  = "6281234567890"
+	ownerLID = "123456789012345"
 )
 
 // withOwners mengganti daftar owner selama tes lalu mengembalikannya.
@@ -105,7 +105,7 @@ func TestBackupAcceptsLIDDM(t *testing.T) {
 	if dm.IsGroup() {
 		t.Fatal("DM @lid tidak boleh dianggap grup")
 	}
-	grp := &store.MessageContext{Chat: types.NewJID("120363431832768630", types.GroupServer)}
+	grp := &store.MessageContext{Chat: types.NewJID("120363000000000000", types.GroupServer)}
 	if !grp.IsGroup() {
 		t.Fatal("chat @g.us harus dianggap grup")
 	}

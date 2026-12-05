@@ -9,10 +9,10 @@ import (
 )
 
 func TestParseIDArg(t *testing.T) {
-	if jid, err := parseIDArg("6285324023198"); err != nil || jid.Server != types.DefaultUserServer || jid.User != "6285324023198" {
+	if jid, err := parseIDArg("6281234567890"); err != nil || jid.Server != types.DefaultUserServer || jid.User != "6281234567890" {
 		t.Errorf("nomor polos: got %v err=%v", jid, err)
 	}
-	if jid, err := parseIDArg("221203734204662@lid"); err != nil || jid.Server != types.HiddenUserServer {
+	if jid, err := parseIDArg("123456789012345@lid"); err != nil || jid.Server != types.HiddenUserServer {
 		t.Errorf("JID lid: got %v err=%v", jid, err)
 	}
 	if _, err := parseIDArg("   "); err == nil {
@@ -23,8 +23,8 @@ func TestParseIDArg(t *testing.T) {
 func TestIDReport(t *testing.T) {
 	ctx := context.Background()
 	// Tanpa client: PN tetap dikenali langsung, LID tak bisa resolve.
-	out := idReport(ctx, nil, "Input", types.NewJID("6285324023198", types.DefaultUserServer), types.JID{})
-	for _, want := range []string{"*Identitas Input*", "- PN : 6285324023198", "- Kanonik : 6285324023198"} {
+	out := idReport(ctx, nil, "Input", types.NewJID("6281234567890", types.DefaultUserServer), types.JID{})
+	for _, want := range []string{"*Identitas Input*", "- PN : 6281234567890", "- Kanonik : 6281234567890"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report tidak memuat %q:\n%s", want, out)
 		}

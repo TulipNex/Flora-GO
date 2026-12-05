@@ -51,7 +51,7 @@ func TestSprExtractGroupFlagNone(t *testing.T) {
 }
 
 func TestSprExtractGroupFlagPositions(t *testing.T) {
-	gid := "120363431832768630@g.us"
+	gid := "120363000000000000@g.us"
 	for _, tc := range []struct{ raw, want string }{
 		{"-g " + gid + " @a halo", "@a halo"},
 		{"@a -g " + gid + " halo", "@a halo"},
@@ -81,7 +81,7 @@ func TestSprExtractGroupFlagInvalid(t *testing.T) {
 }
 
 func TestSprExtractGroupFlagPreservesWhitespace(t *testing.T) {
-	gid := "120363431832768630@g.us"
+	gid := "120363000000000000@g.us"
 	rest, _, err := sprExtractGroupFlag("@a -g " + gid + " baris1\nbaris2  spasi")
 	if err != nil || rest != "@a baris1\nbaris2  spasi" {
 		t.Fatalf("whitespace rusak: %q err %v", rest, err)
@@ -89,8 +89,8 @@ func TestSprExtractGroupFlagPreservesWhitespace(t *testing.T) {
 }
 
 func sbprTestBatchEntry() (*sprEntry, types.JID, types.JID, types.JID, types.MessageID) {
-	chat := types.NewJID("120363431832768630", types.GroupServer)
-	a := types.NewJID("249348621369556", types.HiddenUserServer)
+	chat := types.NewJID("120363000000000000", types.GroupServer)
+	a := types.NewJID("333333333333333", types.HiddenUserServer)
 	b := types.NewJID("222222222222222", types.HiddenUserServer)
 	other := types.NewJID("111111111111111", types.HiddenUserServer)
 	e := &sprEntry{
@@ -106,7 +106,7 @@ func sbprTestBatchEntry() (*sprEntry, types.JID, types.JID, types.JID, types.Mes
 }
 
 func TestSbprRetryPerSenderContent(t *testing.T) {
-	chat := types.NewJID("120363431832768630", types.GroupServer)
+	chat := types.NewJID("120363000000000000", types.GroupServer)
 	e, a, b, _, id := sbprTestBatchEntry()
 	sprMu.Lock()
 	sprEntries[sprKey(chat, id)] = e
@@ -145,7 +145,7 @@ func TestSbprRetryPerSenderContent(t *testing.T) {
 }
 
 func TestSbprRetryNonTargetRejected(t *testing.T) {
-	chat := types.NewJID("120363431832768630", types.GroupServer)
+	chat := types.NewJID("120363000000000000", types.GroupServer)
 	e, _, _, other, id := sbprTestBatchEntry()
 	sprMu.Lock()
 	sprEntries[sprKey(chat, id)] = e

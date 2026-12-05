@@ -20,8 +20,8 @@ const logTimeFormat = "15:04"
 // Format blok MESSAGE (keputusan owner): header + baris kunci + isi mentah.
 // Contoh masuk:
 //   [16:05 - MESSAGE]
-//   from : Mitra (6285324023198)
-//   at   : private 6285324023198
+//   from : Mitra (6281234567890)
+//   at   : private 6281234567890
 //   type : text
 //   aim  : agent
 //   content :
