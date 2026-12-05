@@ -308,6 +308,7 @@ Identitas bot & owner (nama, versi, deskripsi, nomor owner) **tidak** disimpan d
 | Command | Keterangan |
 |---|---|
 | `.sticker` / `.s` | Gambar/video (langsung atau reply) jadi stiker webp via ffmpeg |
+| `.sa` / `.stickeraudio` | Video jadi stiker audio; flag `crop`/`up`/`bottom`/`left`/`right` memotong frame non-1:1 ke 1:1 |
 | `.swm` | Ganti packname & author stiker |
 | `.smeme atas \| bawah` | Stiker meme dari gambar (reply) |
 | `.brat` | Stiker bergaya brat |

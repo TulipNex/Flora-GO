@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	whatsmeow "github.com/polymorfa/hypermeow"
@@ -146,5 +147,58 @@ func TestStickerAudioMediaDomainInfoShape(t *testing.T) {
 	want = protowire.AppendBytes(want, inner)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("bentuk mediaDomainInfo salah:\n got %x\nwant %x", got, want)
+	}
+}
+
+func TestStickerAudioCropParse(t *testing.T) {
+	cases := []struct {
+		args []string
+		want stickerAudioCropMode
+	}{
+		{nil, stickerAudioCropFit},
+		{[]string{}, stickerAudioCropFit},
+		{[]string{"crop"}, stickerAudioCropCenter},
+		{[]string{" CROP "}, stickerAudioCropCenter},
+		{[]string{"up"}, stickerAudioCropTop},
+		{[]string{"bottom"}, stickerAudioCropBottom},
+		{[]string{"left"}, stickerAudioCropLeft},
+		{[]string{"right"}, stickerAudioCropRight},
+		// Caption bebas tidak boleh dianggap flag yang salah.
+		{[]string{"lucu"}, stickerAudioCropFit},
+		// Hanya argumen pertama yang dibaca.
+		{[]string{"crop", "up"}, stickerAudioCropCenter},
+		{[]string{"lucu", "crop"}, stickerAudioCropFit},
+	}
+	for _, tc := range cases {
+		if got := parseStickerAudioCrop(tc.args); got != tc.want {
+			t.Fatalf("parseStickerAudioCrop(%v) = %d, ingin %d", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestStickerAudioVideoFilter(t *testing.T) {
+	fit := stickerAudioVideoFilter(stickerAudioCropFit)
+	if !strings.Contains(fit, "pad=512:512") {
+		t.Fatalf("mode fit harus memakai pad transparan: %q", fit)
+	}
+
+	cropCases := map[stickerAudioCropMode]string{
+		stickerAudioCropCenter: `crop=min(iw\,ih):min(iw\,ih),scale=512:512`,
+		stickerAudioCropTop:    `crop=min(iw\,ih):min(iw\,ih):(iw-ow)/2:0,scale=512:512`,
+		stickerAudioCropBottom: `crop=min(iw\,ih):min(iw\,ih):(iw-ow)/2:ih-oh,scale=512:512`,
+		stickerAudioCropLeft:   `crop=min(iw\,ih):min(iw\,ih):0:(ih-oh)/2,scale=512:512`,
+		stickerAudioCropRight:  `crop=min(iw\,ih):min(iw\,ih):iw-ow:(ih-oh)/2,scale=512:512`,
+	}
+	for mode, want := range cropCases {
+		got := stickerAudioVideoFilter(mode)
+		if !strings.Contains(got, want) {
+			t.Fatalf("filter mode %d salah:\n got %q\nbutuh %q", mode, got, want)
+		}
+		if strings.Contains(got, "pad=") {
+			t.Fatalf("filter crop mode %d tidak boleh memakai pad: %q", mode, got)
+		}
+		if !strings.HasPrefix(got, "fps=fps=10,") || !strings.HasSuffix(got, "format=rgba") {
+			t.Fatalf("filter mode %d kehilangan fps/format: %q", mode, got)
+		}
 	}
 }

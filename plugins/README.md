@@ -56,6 +56,7 @@ Legenda: `•` = command publik, `◇` = helper/modul pendukung (bukan command),
 | File | Isi |
 |---|---|
 | `sticker.go` | `• .sticker` |
+| `stickeraudio.go` | `• .stickeraudio` / `• .sa` |
 | `stickerwatermark.go` | `• .stickerwatermark` |
 | `smeme.go` | `• .smeme` |
 | `brat.go` | `• .brat` / `• .br`, `• .bratvideo` |

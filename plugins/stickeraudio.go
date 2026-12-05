@@ -32,13 +32,77 @@ func init() {
 // Sengaja sama dengan batas stiker video agar beban CPU tetap wajar.
 const maxStickerAudioVideoSeconds = 10
 
+// stickerAudioCropMode menentukan cara frame video non-1:1 dipaskan ke
+// kanvas stiker persegi 512x512. Zero value = fit (letterbox transparan,
+// perilaku lama); mode lain memotong frame ke kotak 1:1 pada posisi tertentu.
+type stickerAudioCropMode int
+
+const (
+	stickerAudioCropFit stickerAudioCropMode = iota
+	stickerAudioCropCenter
+	stickerAudioCropTop
+	stickerAudioCropBottom
+	stickerAudioCropLeft
+	stickerAudioCropRight
+)
+
+// parseStickerAudioCrop membaca flag crop dari argumen pertama command.
+// Hanya argumen pertama yang dicek, dan argumen tak dikenal sengaja
+// diabaikan (dianggap fit) supaya caption bebas seperti ".sa lucu" tetap
+// diproses seperti sebelum flag ini ada.
+func parseStickerAudioCrop(args []string) stickerAudioCropMode {
+	if len(args) == 0 {
+		return stickerAudioCropFit
+	}
+	switch strings.ToLower(strings.TrimSpace(args[0])) {
+	case "crop":
+		return stickerAudioCropCenter
+	case "up":
+		return stickerAudioCropTop
+	case "bottom":
+		return stickerAudioCropBottom
+	case "left":
+		return stickerAudioCropLeft
+	case "right":
+		return stickerAudioCropRight
+	default:
+		return stickerAudioCropFit
+	}
+}
+
+// stickerAudioVideoFilter merakit filter -vf untuk frame video stiker.
+// Mode fit mempertahankan perilaku lama (scale-down + pad transparan); mode
+// crop memotong ke persegi 1:1 lebih dulu baru diskalakan ke 512x512, jadi
+// tidak ada area transparan. Ekspresi min() butuh koma yang di-escape (\,)
+// karena koma adalah pemisah filter di filtergraph ffmpeg.
+func stickerAudioVideoFilter(mode stickerAudioCropMode) string {
+	const square = `min(iw\,ih)`
+	switch mode {
+	case stickerAudioCropCenter:
+		return fmt.Sprintf("fps=fps=10,crop=%s:%s,scale=512:512,format=rgba", square, square)
+	case stickerAudioCropTop:
+		return fmt.Sprintf("fps=fps=10,crop=%s:%s:(iw-ow)/2:0,scale=512:512,format=rgba", square, square)
+	case stickerAudioCropBottom:
+		return fmt.Sprintf("fps=fps=10,crop=%s:%s:(iw-ow)/2:ih-oh,scale=512:512,format=rgba", square, square)
+	case stickerAudioCropLeft:
+		return fmt.Sprintf("fps=fps=10,crop=%s:%s:0:(ih-oh)/2,scale=512:512,format=rgba", square, square)
+	case stickerAudioCropRight:
+		return fmt.Sprintf("fps=fps=10,crop=%s:%s:iw-ow:(ih-oh)/2,scale=512:512,format=rgba", square, square)
+	default:
+		return "fps=fps=10,scale=512:512:force_original_aspect_ratio=decrease," +
+			"pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba"
+	}
+}
+
 func RegisterStickerAudio(r *Registry) {
 	r.Register(Command{
 		Name:        "stickeraudio",
 		Aliases:     []string{"sa", "saud"},
-		Description: "Buat stiker audio dari video (kirim+caption atau reply)",
+		Description: "Buat stiker audio dari video (flag: crop|up|bottom|left|right)",
 		Category:    CategoryMedia,
 		Handler: func(ctx context.Context, mctx *store.MessageContext) error {
+			// Flag crop dibaca lebih dulu sebelum download/convert video.
+			cropMode := parseStickerAudioCrop(mctx.Args)
 			// Sama seperti .sticker: video bisa dikirim langsung dengan caption
 			// command, atau di-reply lalu ketik .sa.
 			var videoMsg *waE2E.VideoMessage
@@ -51,7 +115,7 @@ func RegisterStickerAudio(r *Registry) {
 				}
 			}
 			if videoMsg == nil {
-				return store.ReplyText(ctx, mctx, "Reply atau kirim video dengan caption .sa")
+				return store.ReplyText(ctx, mctx, "Reply atau kirim video dengan caption .sa [crop|up|bottom|left|right]")
 			}
 			if videoMsg.GetSeconds() > maxStickerAudioVideoSeconds {
 				return store.ReplyText(ctx, mctx, fmt.Sprintf("Video kepanjangan (maks %d detik)", maxStickerAudioVideoSeconds))
@@ -70,7 +134,7 @@ func RegisterStickerAudio(r *Registry) {
 			}
 			// Stiker animasi berasal dari video yang sama — tidak ada lagi
 			// bergantung pada file lokal menu.jpg di bot.
-			webpBytes, err := convertVideoToAnimatedStickerWebp(ctx, data, ext, float64(seconds))
+			webpBytes, err := convertVideoToAnimatedStickerWebp(ctx, data, ext, float64(seconds), cropMode)
 			if err != nil {
 				logfmt.Warn("stickeraudio: webp gagal (%v)\n", err)
 				return store.ReplyText(ctx, mctx, "Gagal convert sticker")
@@ -245,8 +309,9 @@ func videoInputExt(mimetype string) string {
 // convertVideoToAnimatedStickerWebp meng-encode video ke WebP animasi
 // 512x512, 10fps, maks 10 detik. targetDuration disamakan dengan durasi
 // audio hasil encode supaya video dan audio tidak drift setelah diputar
-// berulang. IsAnimated akan ditandai true saat pesan dirakit.
-func convertVideoToAnimatedStickerWebp(ctx context.Context, input []byte, ext string, targetDuration float64) ([]byte, error) {
+// berulang. cropMode menentukan apakah frame non-1:1 di-pad (fit) atau
+// dipotong ke kotak 1:1. IsAnimated akan ditandai true saat pesan dirakit.
+func convertVideoToAnimatedStickerWebp(ctx context.Context, input []byte, ext string, targetDuration float64, cropMode stickerAudioCropMode) ([]byte, error) {
 	baseTmp, err := store.BotTempDir()
 	if err != nil {
 		return nil, err
@@ -262,13 +327,11 @@ func convertVideoToAnimatedStickerWebp(ctx context.Context, input []byte, ext st
 	if err := os.WriteFile(inPath, input, 0644); err != nil {
 		return nil, err
 	}
-	scaleFilter := "scale=512:512:force_original_aspect_ratio=decrease," +
-		"pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba"
 	if targetDuration <= 0 || targetDuration > maxStickerAudioVideoSeconds {
 		targetDuration = maxStickerAudioVideoSeconds
 	}
 	cmd := exec.Command("ffmpeg", "-y", "-i", inPath,
-		"-vcodec", "libwebp", "-filter:v", "fps=fps=10,"+scaleFilter,
+		"-vcodec", "libwebp", "-filter:v", stickerAudioVideoFilter(cropMode),
 		"-loop", "0", "-preset", "default", "-an",
 		"-ss", "0", "-t", fmt.Sprintf("%g", targetDuration), outPath)
 	var stderr bytes.Buffer
