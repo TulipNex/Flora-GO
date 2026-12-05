@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"wabot-go/internal/external"
+	"wabot-go/internal/logfmt"
 	"wabot-go/internal/store"
 
 	whatsmeow "github.com/polymorfa/hypermeow"
@@ -174,6 +175,82 @@ func lrcNewerThanSpotify(chat, sender string) bool {
 		return false
 	}
 	return lpAt.After(spAt)
+}
+
+// lrcButtonTap mengurai id tombol lirik yang menempel di bubble album art.
+// Dua sumber memakai jalur yang sama: kartu Shazam ("shazam:lrc[s]:<id>") dan
+// cover unduhan Spotify ("spotify:lrc[s]:<id>"). Track ID ditanam di id, jadi
+// tap tidak bergantung pending/TTL.
+func lrcButtonTap(id string) (lrcMode, string, bool) {
+	id = strings.TrimSpace(id)
+	for _, p := range []struct {
+		prefix string
+		mode   lrcMode
+	}{
+		{shazamLyricPlainPrefix, lrcPlain},
+		{shazamLyricSyncedPrefix, lrcSynced},
+		{spotifyLyricPlainPrefix, lrcPlain},
+		{spotifyLyricSyncedPrefix, lrcSynced},
+	} {
+		if strings.HasPrefix(id, p.prefix) {
+			return p.mode, strings.TrimSpace(strings.TrimPrefix(id, p.prefix)), true
+		}
+	}
+	return lrcPlain, "", false
+}
+
+// lrcSearchFromTrack mencari lirik untuk track Spotify hasil kartu/cover
+// unduhan: judul + nama artis dari meta dipakai sebagai query lrclib, lalu
+// daftar hasil (maks 5) disimpan sebagai pending yang sama dengan .lrc/.lrcs —
+// balas angka untuk memilih. Status dikirim DULU supaya user tidak menunggu
+// tanpa kabar selama dua request jaringan (meta + lrclib).
+func lrcSearchFromTrack(ctx context.Context, mctx *store.MessageContext, trackID string, mode lrcMode) {
+	if err := store.ReplyText(ctx, mctx, "Mencari lirik, tunggu sebentar..."); err != nil {
+		return
+	}
+	meta, err := external.GetSpotifyTrack(ctx, trackID)
+	if err != nil {
+		logfmt.Warn("lirik: meta track %s gagal (%v)\n", trackID, err)
+		_ = store.ReplyText(ctx, mctx, "Gagal mengambil info lagu untuk mencari lirik, coba lagi sebentar.")
+		return
+	}
+	query := strings.TrimSpace(strings.TrimSpace(meta.Name) + " " + strings.TrimSpace(meta.Artists))
+	if query == "" {
+		_ = store.ReplyText(ctx, mctx, "Judul/artis lagu kosong, lirik tidak bisa dicari.")
+		return
+	}
+	songs, serr := external.SearchLrclib(ctx, query, lrcSearchLimit)
+	if serr != nil {
+		_ = store.ReplyText(ctx, mctx, fmt.Sprintf("Lirik tidak ditemukan untuk pencarian tersebut. (%v)", serr))
+		return
+	}
+	lrcPendingSet(mctx.Chat.String(), mctx.Sender.String(), songs, query, mode)
+	for _, alt := range pendingAltSenders(mctx) {
+		lrcPendingSet(mctx.Chat.String(), alt, songs, query, mode)
+	}
+	_ = store.ReplyText(ctx, mctx, formatLrcSearchList(query, songs))
+}
+
+// CheckLrcButtonTap mencegat tap tombol lirik pada album art (kartu Shazam
+// atau cover Spotify), lalu membuka pencarian lrclib di latar belakang.
+// true = ditangani (setop, jangan ke AI).
+func CheckLrcButtonTap(client *whatsmeow.Client, evt *events.Message) bool {
+	id, ok := nativeFlowTapID(evt)
+	if !ok {
+		return false
+	}
+	mode, trackID, isLyric := lrcButtonTap(id)
+	if !isLyric {
+		return false
+	}
+	ctx := context.Background()
+	mctx := &store.MessageContext{Client: client, Chat: evt.Info.Chat, Sender: evt.Info.Sender, RawEvt: evt}
+	if !shazamTrackIDRe.MatchString(trackID) {
+		_ = store.ReplyText(ctx, mctx, "Tombol lirik tidak valid, coba lagi dari kartu lagunya.")
+		return true
+	}
+	go lrcSearchFromTrack(ctx, mctx, trackID, mode)
+	return true
 }
 
 func CheckLrcPick(client *whatsmeow.Client, evt *events.Message, text string) bool {

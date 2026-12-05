@@ -256,6 +256,11 @@ func handleMessage(client *whatsmeow.Client, registry *plugins.Registry, evt *ev
 		return
 	}
 
+	// Tap tombol lirik pada album art (kartu Shazam / cover Spotify).
+	if plugins.CheckLrcButtonTap(client, evt) {
+		return
+	}
+
 	// Tap tombol "Unduh" pada kartu hasil Shazam (id "shazam:dl:<trackID>").
 	if plugins.CheckShazamButtonTap(client, evt) {
 		return

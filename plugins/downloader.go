@@ -297,7 +297,7 @@ func downloadAndSend(ctx context.Context, mctx *store.MessageContext, rawURL str
 		// Spotify: cover art + caption DULU, audio KEMUDIAN (lihat
 		// downloadSpotifyAndSend di spotify_search.go). hint nil = meta
 		// resolve dari URL; gagal meta/cover = audio-only diam-diam.
-		return downloadSpotifyAndSend(ctx, mctx, rawURL, p, audioOnly, status, nil)
+		return downloadSpotifyAndSend(ctx, mctx, rawURL, p, audioOnly, status, nil, true)
 	}
 	res, err := fetchScraper(ctx, p, rawURL, audioOnly)
 	if err != nil {
