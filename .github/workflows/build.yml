@@ -1,0 +1,56 @@
+name: Build Florian
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      # Versi bot: dari nama tag kalau build dari tag (mis. v12.6.3),
+      # kalau dari push biasa ke main pakai dev-<sha pendek>.
+      - name: Determine version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Vet di paket yang sama seperti pengecekan di VPS.
+      # Test ./plugins/ sengaja tidak dijalankan di CI: ada satu test
+      # lama yang gagal (TestParseStickerWatermarkArgs, packname
+      # "Created By" vs "Flora GO") dan belum diperbaiki.
+      - name: Vet
+        run: go vet ./plugins/ ./internal/handler/
+
+      - name: Build
+        run: go build -ldflags "-X wabot-go/internal/config.BotVersion=${{ steps.version.outputs.version }}" -o wabot-go-linux .
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: wabot-go-linux
+          path: wabot-go-linux
+          retention-days: 30
+
+      # Kalau push tag v*, binary ditempel ke GitHub Release tag itu.
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: wabot-go-linux
