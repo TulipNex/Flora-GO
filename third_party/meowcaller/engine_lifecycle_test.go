@@ -3,13 +3,16 @@ package meowcaller
 import (
 	"context"
 	"errors"
+	"net"
 	"strconv"
+	"sync"
 	"testing"
+	"time"
 
-	"github.com/purpshell/meowcaller/signaling"
 	waBinary "github.com/polymorfa/hypermeow/binary"
 	"github.com/polymorfa/hypermeow/types"
 	"github.com/polymorfa/hypermeow/types/events"
+	"github.com/purpshell/meowcaller/signaling"
 )
 
 type lifecycleAudioSource struct {
@@ -399,151 +402,6 @@ func TestOutgoingAcceptRekeysToAnsweringDevice(t *testing.T) {
 	}
 }
 
-func TestOutgoingPeerAcceptSendsCallerTransport(t *testing.T) {
-	eng, call := testEngineWithOutgoingCall()
-	m := eng.calls[call.ID()]
-	m.peerLID = peerJID().String()
-	answeringDevice := peerJID()
-	answeringDevice.Device = 7
-	var sent []waBinary.Node
-	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
-		sent = append(sent, node)
-		return nil
-	}
-
-	accept := &events.CallAccept{
-		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: answeringDevice},
-		Data:          &waBinary.Node{Tag: "accept"},
-	}
-	eng.onAccept(accept)
-	eng.onAccept(accept) // a duplicate accept must not send a second transport
-
-	if len(sent) != 1 {
-		t.Fatalf("accept sent %d stanzas, want 1 caller transport", len(sent))
-	}
-	wrapper := sent[0]
-	if wrapper.Tag != "call" || wrapper.AttrGetter().String("id") == "" {
-		t.Fatalf("caller transport wrapper = %#v, want <call> with id", wrapper.Attrs)
-	}
-	action := wrapper.GetChildren()[0]
-	if action.Tag != "transport" {
-		t.Fatalf("caller transport action = %q, want transport", action.Tag)
-	}
-	ag := action.AttrGetter()
-	if ag.String("call-id") != call.ID() || ag.String("p2p-cand-round") != "1" ||
-		ag.String("transport-message-type") != "1" {
-		t.Fatalf("caller transport attrs = %#v", action.Attrs)
-	}
-	net := action.GetChildren()[0]
-	if net.Tag != "net" || net.AttrGetter().String("medium") != "2" ||
-		net.AttrGetter().String("protocol") != "0" {
-		t.Fatalf("caller transport net = %#v, want medium=2 protocol=0", net.Attrs)
-	}
-}
-
-func TestOutgoingMediaPrewarmDoesNotSuppressRingingOrCallerTransport(t *testing.T) {
-	eng, call := testEngineWithOutgoingCall()
-	m := eng.calls[call.ID()]
-	m.peerLID = peerJID().String()
-	m.callKey = make([]byte, 32)
-	m.relay = &relayData{}
-	answeringDevice := peerJID()
-	answeringDevice.Device = 7
-	var sent []waBinary.Node
-	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
-		sent = append(sent, node)
-		return nil
-	}
-
-	eng.maybeStartMedia(call.ID())
-	if got := call.State(); got != CallPhaseCalling {
-		t.Fatalf("after media prewarm phase = %d, want Calling", got)
-	}
-
-	eng.onPreAccept(&events.CallPreAccept{
-		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: answeringDevice},
-	})
-	if got := call.State(); got != CallPhaseRinging {
-		t.Fatalf("after preaccept phase = %d, want Ringing", got)
-	}
-
-	eng.onAccept(&events.CallAccept{
-		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: answeringDevice},
-		Data:          &waBinary.Node{Tag: "accept"},
-	})
-	if got := call.State(); got != CallPhaseConnecting {
-		t.Fatalf("after accept phase = %d, want Connecting", got)
-	}
-	if len(sent) != 1 || sent[0].GetChildren()[0].Tag != "transport" {
-		t.Fatalf("accept sent = %#v, want 1 caller transport stanza", sent)
-	}
-}
-
-func TestOutgoingOfferAckSendsCallerRelayLatency(t *testing.T) {
-	eng, call := testEngineWithOutgoingCall()
-	m := eng.calls[call.ID()]
-	m.peerLID = peerJID().String()
-	peerDevice := peerJID()
-	peerDevice.Device = 4
-	address := []byte{157, 240, 203, 133, 0x0d, 0x96}
-	ack := &waBinary.Node{
-		Tag:   "ack",
-		Attrs: waBinary.Attrs{"class": "call", "type": "offer"},
-		Content: []waBinary.Node{
-			{
-				Tag:   "relay",
-				Attrs: waBinary.Attrs{"call-id": call.ID()},
-				Content: []waBinary.Node{
-					{Tag: "te2", Attrs: waBinary.Attrs{
-						"relay_name": "mxp2c01", "auth_token_id": "1", "c2r_rtt": "33",
-					}, Content: address},
-				},
-			},
-			{
-				Tag:     "user",
-				Content: []waBinary.Node{{Tag: "device", Attrs: waBinary.Attrs{"jid": peerDevice}}},
-			},
-		},
-	}
-	var sent []waBinary.Node
-	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
-		sent = append(sent, node)
-		return nil
-	}
-
-	eng.onCallAck(ack)
-
-	if len(sent) != 1 {
-		t.Fatalf("offer ack sent %d stanzas, want 1 caller relaylatency", len(sent))
-	}
-	wrapper := sent[0]
-	if wrapper.Tag != "call" || wrapper.AttrGetter().String("id") == "" {
-		t.Fatalf("relaylatency wrapper = %#v, want <call> with id", wrapper.Attrs)
-	}
-	action := wrapper.GetChildren()[0]
-	if action.Tag != "relaylatency" {
-		t.Fatalf("offer ack action = %q, want relaylatency", action.Tag)
-	}
-	te := action.GetChildren()[0]
-	if te.Tag != "te" {
-		t.Fatalf("relaylatency child = %q, want te", te.Tag)
-	}
-	if got, want := te.AttrGetter().String("latency"), signaling.EncodeLatency(33); got != want {
-		t.Fatalf("relaylatency latency = %q, want %q", got, want)
-	}
-	if te.AttrGetter().String("relay_name") != "mxp2c01" {
-		t.Fatalf("relaylatency relay_name = %q", te.AttrGetter().String("relay_name"))
-	}
-	if got := nodeBytes(&te); len(got) != 6 || got[4] != address[4] || got[5] != address[5] {
-		t.Fatalf("relaylatency address = %v, want verbatim te2 bytes %v", got, address)
-	}
-	dest := action.GetChildren()[1]
-	if dest.Tag != "destination" || len(dest.GetChildren()) != 1 ||
-		dest.GetChildren()[0].AttrGetter().JID("jid") != peerDevice {
-		t.Fatalf("relaylatency destination = %#v, want %s", dest, peerDevice)
-	}
-}
-
 func TestParseRelayDataResolvesElectedPeerDevice(t *testing.T) {
 	primary := peerJID()
 	companion := peerJID()
@@ -728,3 +586,392 @@ func TestFinishCallClosesAttachedAudioDevices(t *testing.T) {
 		t.Fatalf("audio sink close count = %d, want 1", sink.closeCount)
 	}
 }
+
+func TestSetMutedAnnouncesMuteState(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	if err := call.SetMuted(true); err != nil {
+		t.Fatalf("SetMuted: %v", err)
+	}
+	if !call.IsMuted() {
+		t.Fatal("call not marked muted")
+	}
+	if len(sent) != 1 {
+		t.Fatalf("sent %d stanzas, want 1", len(sent))
+	}
+	action := sent[0].GetChildren()[0]
+	if action.Tag != "mute_v2" || action.AttrGetter().String("mute-state") != "1" {
+		t.Fatalf("sent %v, want mute_v2 mute-state=1", action)
+	}
+	if to := sent[0].AttrGetter().JID("to"); to != peerJID() {
+		t.Fatalf("mute_v2 to %v, want %v", to, peerJID())
+	}
+}
+
+func TestOutgoingCallAnnouncesInitialMuteStateOnce(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	eng.markMediaFlowing(call.ID(), call)
+	if len(sent) != 0 {
+		t.Fatalf("announced mute state before the peer preaccepted: %d stanzas", len(sent))
+	}
+	eng.calls[call.ID()].peerPreaccepted = true
+	eng.announceInitialMuteState(call.ID(), call)
+	eng.markMediaFlowing(call.ID(), call)
+	if len(sent) != 1 {
+		t.Fatalf("sent %d stanzas, want exactly one initial mute_v2", len(sent))
+	}
+	if state := sent[0].GetChildren()[0].AttrGetter().String("mute-state"); state != "0" {
+		t.Fatalf("initial mute-state %q, want 0", state)
+	}
+}
+
+func TestIncomingCallDoesNotAnnounceInitialMuteState(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	eng.calls[call.ID()].direction = CallDirectionIncoming
+	eng.calls[call.ID()].peerPreaccepted = true
+	eng.calls[call.ID()].mediaFlowing = true
+	eng.sendCallNode = func(context.Context, waBinary.Node) error {
+		t.Fatal("incoming call announced an initial mute state")
+		return nil
+	}
+	eng.announceInitialMuteState(call.ID(), call)
+}
+
+// TestSetMutedDuringInitialAnnouncementLandsLast mutes while the initial
+// mute_v2 is still being sent. The peer must see the muted state last, so the
+// unmuted initial announcement cannot overtake it.
+func TestSetMutedDuringInitialAnnouncementLandsLast(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.peerPreaccepted, m.mediaFlowing = true, true
+	var mu sync.Mutex
+	var calls int
+	var states []string
+	sending := make(chan struct{})
+	release := make(chan struct{})
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		mu.Lock()
+		calls++
+		firstCall := calls == 1
+		mu.Unlock()
+		if firstCall {
+			close(sending)
+			<-release
+		}
+		mu.Lock()
+		states = append(states, node.GetChildren()[0].AttrGetter().String("mute-state"))
+		mu.Unlock()
+		return nil
+	}
+	announced := make(chan struct{})
+	go func() {
+		eng.announceInitialMuteState(call.ID(), call)
+		close(announced)
+	}()
+	<-sending
+	muted := make(chan error, 1)
+	go func() { muted <- call.SetMuted(true) }()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	<-announced
+	if err := <-muted; err != nil {
+		t.Fatalf("SetMuted: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(states) != 2 || states[1] != "1" {
+		t.Fatalf("mute states on the wire = %v, want the muted state last", states)
+	}
+}
+
+func testEngineWithIncomingCall() (*engine, *Call) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.direction = CallDirectionIncoming
+	m.localVideo, m.remoteVideo = false, false
+	call.phase = CallPhaseRinging
+	return eng, call
+}
+
+// TestAnswerSendsAcceptAtOnce answers a 1:1 call whose caller never sent a
+// mute_v2. The accept must go out from Answer itself.
+func TestAnswerSendsAcceptAtOnce(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	if err := call.Answer(); err != nil {
+		t.Fatalf("Answer: %v", err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("sent %d stanzas, want one accept", len(sent))
+	}
+	accept := sent[0].GetChildren()[0]
+	if accept.Tag != "accept" {
+		t.Fatalf("sent <%s>, want <accept>", accept.Tag)
+	}
+	if to := sent[0].AttrGetter().JID("to"); to != peerJID() {
+		t.Fatalf("accept to %v, want %v", to, peerJID())
+	}
+	if creator := accept.AttrGetter().JID("call-creator"); creator != creatorJID() {
+		t.Fatalf("accept call-creator %v, want %v", creator, creatorJID())
+	}
+	if call.State() != CallPhaseConnecting {
+		t.Fatalf("phase = %d, want connecting", call.State())
+	}
+}
+
+// TestInboundMuteV2OnlyReportsMuteState checks that a caller's mute_v2 after
+// Answer reaches OnMuteState and sends nothing, in particular no second accept.
+func TestInboundMuteV2OnlyReportsMuteState(t *testing.T) {
+	eng, call := testEngineWithIncomingCall()
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+	var states []bool
+	call.OnMuteState(func(muted bool) { states = append(states, muted) })
+	if err := call.Answer(); err != nil {
+		t.Fatalf("Answer: %v", err)
+	}
+	for _, state := range []string{"0", "1"} {
+		eng.onCallRaw(&waBinary.Node{
+			Tag:   "call",
+			Attrs: waBinary.Attrs{"from": peerJID(), "id": "N" + state},
+			Content: []waBinary.Node{{Tag: "mute_v2", Attrs: waBinary.Attrs{
+				"call-id": call.ID(), "call-creator": creatorJID(), "mute-state": state,
+			}}},
+		})
+	}
+	if len(sent) != 1 {
+		t.Fatalf("sent %d stanzas, want only the accept from Answer", len(sent))
+	}
+	if len(states) != 2 || states[0] || !states[1] {
+		t.Fatalf("mute states = %v, want [false true]", states)
+	}
+}
+
+func TestMediaLossEndsTheCallAndTerminatesThePeer(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	eng.c.mediaPacketConn = func(*net.UDPAddr) (net.PacketConn, error) {
+		return nil, errors.New("relay unreachable")
+	}
+	sent := make(chan waBinary.Node, 4)
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent <- node
+		return nil
+	}
+	ended := make(chan string, 1)
+	call.OnEnd(func(reason string) { ended <- reason })
+	m := eng.calls["CID"]
+	m.callKey = iota32()
+	m.selfLID = "111111111111111:0@lid"
+	m.peerLID = "222222222222222:0@lid"
+	m.relay = &relayData{
+		relayKeyASCII: []byte("key"),
+		relayTokens:   [][]byte{[]byte("token")},
+		endpoints: []relayEndpoint{{
+			relayName: "test", authTokenID: 1,
+			addresses: []relayAddress{{ipv4: "127.0.0.1", port: 3478}},
+		}},
+	}
+
+	eng.maybeStartMedia("CID")
+
+	select {
+	case node := <-sent:
+		if len(node.GetChildren()) == 0 || node.GetChildren()[0].Tag != "terminate" {
+			t.Fatalf("sent %q after media loss, want a terminate", node.Tag)
+		}
+		if node.Attrs["to"] != peerJID() {
+			t.Fatalf("terminate addressed to %v, want the peer", node.Attrs["to"])
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no terminate after the media loop failed")
+	}
+	select {
+	case reason := <-ended:
+		if reason != "media_lost" {
+			t.Fatalf("end reason = %q, want media_lost", reason)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("call did not end after media loss")
+	}
+}
+
+func TestLocalHangupDoesNotSendAMediaLossTerminate(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	var terminates int
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		if len(node.GetChildren()) > 0 && node.GetChildren()[0].Tag == "terminate" {
+			terminates++
+		}
+		return nil
+	}
+	owner := eng.calls["CID"]
+	if err := eng.hangup(call); err != nil {
+		t.Fatalf("hangup: %v", err)
+	}
+	eng.terminateAfterMediaLoss("CID", owner)
+	if terminates != 1 {
+		t.Fatalf("sent %d terminates, want only the hangup's", terminates)
+	}
+}
+
+func TestOutgoingPeerAcceptSendsCallerTransport(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.peerLID = peerJID().String()
+	answeringDevice := peerJID()
+	answeringDevice.Device = 7
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+
+	accept := &events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: answeringDevice},
+		Data:          &waBinary.Node{Tag: "accept"},
+	}
+	eng.onAccept(accept)
+	eng.onAccept(accept) // a duplicate accept must not send a second transport
+
+	if len(sent) != 1 {
+		t.Fatalf("accept sent %d stanzas, want 1 caller transport", len(sent))
+	}
+	wrapper := sent[0]
+	if wrapper.Tag != "call" || wrapper.AttrGetter().String("id") == "" {
+		t.Fatalf("caller transport wrapper = %#v, want <call> with id", wrapper.Attrs)
+	}
+	action := wrapper.GetChildren()[0]
+	if action.Tag != "transport" {
+		t.Fatalf("caller transport action = %q, want transport", action.Tag)
+	}
+	ag := action.AttrGetter()
+	if ag.String("call-id") != call.ID() || ag.String("p2p-cand-round") != "1" ||
+		ag.String("transport-message-type") != "1" {
+		t.Fatalf("caller transport attrs = %#v", action.Attrs)
+	}
+	net := action.GetChildren()[0]
+	if net.Tag != "net" || net.AttrGetter().String("medium") != "2" ||
+		net.AttrGetter().String("protocol") != "0" {
+		t.Fatalf("caller transport net = %#v, want medium=2 protocol=0", net.Attrs)
+	}
+}
+
+func TestOutgoingMediaPrewarmDoesNotSuppressRingingOrCallerTransport(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.peerLID = peerJID().String()
+	m.callKey = make([]byte, 32)
+	m.relay = &relayData{}
+	answeringDevice := peerJID()
+	answeringDevice.Device = 7
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+
+	eng.maybeStartMedia(call.ID())
+	if got := call.State(); got != CallPhaseCalling {
+		t.Fatalf("after media prewarm phase = %d, want Calling", got)
+	}
+
+	eng.onPreAccept(&events.CallPreAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: answeringDevice},
+	})
+	if got := call.State(); got != CallPhaseRinging {
+		t.Fatalf("after preaccept phase = %d, want Ringing", got)
+	}
+
+	eng.onAccept(&events.CallAccept{
+		BasicCallMeta: types.BasicCallMeta{CallID: call.ID(), From: answeringDevice},
+		Data:          &waBinary.Node{Tag: "accept"},
+	})
+	if got := call.State(); got != CallPhaseConnecting {
+		t.Fatalf("after accept phase = %d, want Connecting", got)
+	}
+	if len(sent) != 1 || sent[0].GetChildren()[0].Tag != "transport" {
+		t.Fatalf("accept sent = %#v, want 1 caller transport stanza", sent)
+	}
+}
+
+func TestOutgoingOfferAckSendsCallerRelayLatency(t *testing.T) {
+	eng, call := testEngineWithOutgoingCall()
+	m := eng.calls[call.ID()]
+	m.peerLID = peerJID().String()
+	peerDevice := peerJID()
+	peerDevice.Device = 4
+	address := []byte{157, 240, 203, 133, 0x0d, 0x96}
+	ack := &waBinary.Node{
+		Tag:   "ack",
+		Attrs: waBinary.Attrs{"class": "call", "type": "offer"},
+		Content: []waBinary.Node{
+			{
+				Tag:   "relay",
+				Attrs: waBinary.Attrs{"call-id": call.ID()},
+				Content: []waBinary.Node{
+					{Tag: "te2", Attrs: waBinary.Attrs{
+						"relay_name": "mxp2c01", "auth_token_id": "1", "c2r_rtt": "33",
+					}, Content: address},
+				},
+			},
+			{
+				Tag:     "user",
+				Content: []waBinary.Node{{Tag: "device", Attrs: waBinary.Attrs{"jid": peerDevice}}},
+			},
+		},
+	}
+	var sent []waBinary.Node
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		sent = append(sent, node)
+		return nil
+	}
+
+	eng.onCallAck(ack)
+
+	if len(sent) != 1 {
+		t.Fatalf("offer ack sent %d stanzas, want 1 caller relaylatency", len(sent))
+	}
+	wrapper := sent[0]
+	if wrapper.Tag != "call" || wrapper.AttrGetter().String("id") == "" {
+		t.Fatalf("relaylatency wrapper = %#v, want <call> with id", wrapper.Attrs)
+	}
+	action := wrapper.GetChildren()[0]
+	if action.Tag != "relaylatency" {
+		t.Fatalf("offer ack action = %q, want relaylatency", action.Tag)
+	}
+	te := action.GetChildren()[0]
+	if te.Tag != "te" {
+		t.Fatalf("relaylatency child = %q, want te", te.Tag)
+	}
+	if got, want := te.AttrGetter().String("latency"), signaling.EncodeLatency(33); got != want {
+		t.Fatalf("relaylatency latency = %q, want %q", got, want)
+	}
+	if te.AttrGetter().String("relay_name") != "mxp2c01" {
+		t.Fatalf("relaylatency relay_name = %q", te.AttrGetter().String("relay_name"))
+	}
+	if got := nodeBytes(&te); len(got) != 6 || got[4] != address[4] || got[5] != address[5] {
+		t.Fatalf("relaylatency address = %v, want verbatim te2 bytes %v", got, address)
+	}
+	dest := action.GetChildren()[1]
+	if dest.Tag != "destination" || len(dest.GetChildren()) != 1 ||
+		dest.GetChildren()[0].AttrGetter().JID("jid") != peerDevice {
+		t.Fatalf("relaylatency destination = %#v, want %s", dest, peerDevice)
+	}
+}
+

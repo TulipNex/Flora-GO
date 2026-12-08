@@ -1017,6 +1017,13 @@ func getTypeFromMessage(msg *waE2E.Message) string {
 
 func getMediaTypeFromMessage(msg *waE2E.Message) string {
 	switch {
+	case msg.ProtocolMessage != nil && msg.ProtocolMessage.GetChatThemeSetting() != nil:
+		// Shared chat theme (protocol type 34): Baileys mengirim ini sebagai
+		// <message type="media"><enc type="skmsg" mediatype="chat_theme">.
+		// Mengembalikan "chat_theme" di sini membuat getTypeFromMessage
+		// menghasilkan "media" dan menaruh mediatype="chat_theme" di node
+		// skmsg grup. (Added for Flora-Go shared chat theme plugins.)
+		return "chat_theme"
 	case msg.ViewOnceMessage != nil:
 		return getMediaTypeFromMessage(msg.ViewOnceMessage.Message)
 	case msg.ViewOnceMessageV2 != nil:

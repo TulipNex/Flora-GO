@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/purpshell/meowcaller/internal/e2ehook"
 	"github.com/purpshell/meowcaller/signaling"
 	"github.com/polymorfa/hypermeow"
 	waBinary "github.com/polymorfa/hypermeow/binary"
@@ -37,12 +38,67 @@ type engine struct {
 	sendCallNode    func(context.Context, waBinary.Node) error
 	requestCallNode func(context.Context, waBinary.Node, string) (*waBinary.Node, error)
 	rawCallHookErr  error
+
+	// waitingRoomHeartbeatInterval, when set, replaces the package constant of the
+	// same name; tests use it to run the heartbeat fast.
+	waitingRoomHeartbeatInterval time.Duration
+	// staleOffers are call-ids whose <offer> the server replayed from the offline
+	// queue too late to ring (see offerQueuedTooLong).
+	staleOffers map[string]struct{}
+}
+
+// staleOfferQueueTime is how long an offer may have waited in the server's
+// offline queue and still ring. WA Web rings an offer only while its <call>
+// wrapper's e (queued seconds) is under 30 s and it is not marked is_call_ended
+// (WAWebVoipIncomingOfferRoute.isFreshIncomingOffer, bundle 1057172481).
+const staleOfferQueueTime = 30
+
+// maxStaleOffers bounds the stale-offer set between the raw hook and onOffer.
+const maxStaleOffers = 256
+
+// offerQueuedTooLong reports whether a raw <call> wrapper says its offer waited
+// in the offline queue for staleOfferQueueTime seconds or more.
+func offerQueuedTooLong(callNode *waBinary.Node) bool {
+	// Source of truth: WAWebVoipIncomingOfferRoute (WA Web 1057172481) isFreshIncomingOffer: t.is_call_ended !== true && t.e < 3e4
+	queued, err := strconv.ParseUint(callNode.AttrGetter().OptionalString("e"), 10, 32)
+	// ASSUMPTION: e counts queued seconds (0 on live delivery), as WA Web reads it into
+	// queuedMs. A value shaped like a Unix timestamp would contradict that, so it never
+	// marks an offer stale.
+	return err == nil && queued >= staleOfferQueueTime && queued < maxPlausibleOfferQueueTime
+}
+
+// maxPlausibleOfferQueueTime is far beyond any offline-queue age (about 30 years);
+// anything at or above it is not read as a queue time.
+const maxPlausibleOfferQueueTime = 1_000_000_000
+
+// markStaleOffer records a replayed offer the engine must not ring.
+func (e *engine) markStaleOffer(callID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.staleOffers == nil {
+		e.staleOffers = map[string]struct{}{}
+	}
+	if len(e.staleOffers) >= maxStaleOffers {
+		clear(e.staleOffers)
+	}
+	e.staleOffers[callID] = struct{}{}
+}
+
+// takeStaleOffer reports and forgets whether callID was marked stale.
+func (e *engine) takeStaleOffer(callID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.staleOffers[callID]; !ok {
+		return false
+	}
+	delete(e.staleOffers, callID)
+	return true
 }
 
 // engineCall is the engine's per-call state: the public Call handle plus the inputs
 // needed to bring media up (the decrypted callKey and the relay endpoint, both of
-// which can arrive separately), the media goroutine cancel handle, and the deferred
-// accept bookkeeping.
+// which can arrive separately), the media goroutine cancel handle, and the
+// initial mute_v2 bookkeeping.
 type engineCall struct {
 	call    *Call
 	callKey []byte
@@ -74,8 +130,22 @@ type engineCall struct {
 	inviteSelfDevice  groupCallDevice
 	invitePeerDevice  groupCallDevice
 
-	// The callee <accept> is deferred until the caller's <mute_v2> arrives.
-	acceptPending bool
+	// rungDevices are the callee devices an outgoing 1:1 offer rang. The first
+	// accept or decline takes them to dismiss the others, once.
+	rungDevices []types.JID
+	// An outgoing call's peer has preaccepted, and our first RTP has gone out.
+	// The initial <mute_v2> waits for both.
+	peerPreaccepted bool
+	mediaFlowing    bool
+
+	// The newest transaction whose group rekey request this device has claimed
+	// to answer.
+	groupRekeyClaimTxID uint32
+	hasGroupRekeyClaim  bool
+	// relayNudge wakes the media loop's relay refresh when a group update
+	// carries a relay allocation, so a relay migration is not left for the next
+	// keepalive tick.
+	relayNudge chan struct{}
 }
 
 // newEngine creates the engine for a Client.
@@ -261,6 +331,18 @@ func (e *engine) transitionVideo(callID string, transition int) error {
 	if m == nil || m.call == nil || m.call.State() == CallPhaseEnded {
 		e.mu.Unlock()
 		return errors.New("meowcaller: call is not active")
+	}
+	if m.group && transition == signaling.VideoStateUpgradeRequestV2 {
+		// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/694e8185d12493f7f3d5f09082e647da8b0f91ec/src/voip/facade.rs#L4536-L4553
+		// A group call has no upgrade handshake: no participant answers a state=11,
+		// so the gated sender would never open. The roster sets the media mode, and
+		// turning the camera on is a plain enabled announcement.
+		video := m.groupUpdate != nil && m.groupUpdate.Media == "video"
+		e.mu.Unlock()
+		if !video {
+			return errors.New("meowcaller: group call is not a video call")
+		}
+		return e.setVideoEnabled(callID, true)
 	}
 	to, creator, sender := m.from, m.creator, m.videoTx
 	localVideoActive := m.localVideo
@@ -481,6 +563,7 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 	m.creator = self
 	m.from = peerLID
 	m.direction = CallDirectionOutgoing
+	m.rungDevices = append([]types.JID(nil), devices...)
 	m.localVideo = opts.Video
 	m.remoteVideo = opts.Video
 	m.inviteSelfDevice = groupCallDevice{
@@ -509,10 +592,26 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 // OnIncomingCall listener. Only the <accept> is deferred to Answer.
 func (e *engine) onOffer(ev *events.CallOffer) {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/33854919e64bdd4b053054ac9764d8fc63027b57/datasheets/voip-group-invite-accept.md#L28-L40
+	// An offer replayed from the offline queue after the caller stopped ringing
+	// cannot be answered; WA Web does not ring it either.
+	if e.takeStaleOffer(ev.CallID) {
+		e.c.log.Info().Str("call_id", ev.CallID).Msg("ignoring offer replayed from the offline queue; not a live call")
+		return
+	}
 	groupSnapshot, isGroup, groupErr := signaling.ParseGroupInviteSnapshot(ev.Data)
 	if groupErr != nil {
 		e.c.log.Warn().Err(groupErr).Str("call_id", ev.CallID).Msg("parse inbound group offer failed")
 		return
+	}
+	if gate := e.c.offerGate; gate != nil {
+		offer := IncomingOffer{
+			CallID: ev.CallID, From: ev.From, Creator: ev.CallCreator,
+			Group: isGroup, Video: signaling.OfferHasVideo(ev.Data),
+		}
+		if !gate(offer) {
+			e.c.log.Debug().Str("call_id", ev.CallID).Msg("offer refused by the offer gate; not engaging")
+			return
+		}
 	}
 	if isGroup {
 		e.onGroupOffer(ev, groupCallUpdateFromSignaling(*groupSnapshot))
@@ -659,8 +758,7 @@ func (e *engine) sendPreaccept(callID string, to, creator types.JID, video bool)
 	return nil
 }
 
-// answer accepts an inbound call: it marks the call to accept (the actual <accept> is
-// deferred until the caller's <mute_v2>, which onCallRaw fires) and brings media up. The
+// answer accepts an inbound call: it sends the <accept> and brings media up. The
 // <preaccept> was already sent eagerly when the offer arrived, so Answer only commits to
 // the call. Media comes up once callKey+relay are both known.
 func (e *engine) answer(c *Call) error {
@@ -670,7 +768,7 @@ func (e *engine) answer(c *Call) error {
 	}
 	if m.group {
 		// Source of truth: https://github.com/purpshell/meowcaller/blob/676ebee3eca513b5348fab36cae5c560cc791238/datasheets/voip-group-invite-accept.md#L26-L45
-		accept, err := signaling.BuildActiveGroupAccept(c.id, m.creator, e.nextCallNodeID())
+		accept, err := signaling.BuildActiveGroupAccept(c.id, m.creator, e.nextCallNodeID(), m.localVideo || m.remoteVideo)
 		if err != nil {
 			return err
 		}
@@ -681,26 +779,25 @@ func (e *engine) answer(c *Call) error {
 		e.maybeStartMedia(c.id)
 		return nil
 	}
-	e.mu.Lock()
-	m.acceptPending = true
-	e.mu.Unlock()
-
+	if err := e.sendAccept(c.id); err != nil {
+		return err
+	}
 	c.setPhase(CallPhaseConnecting)
 	e.maybeStartMedia(c.id)
 	return nil
 }
 
-// sendAccept sends the deferred callee <accept> (once), in the WA-Web format (metadata +
+// sendAccept sends the callee <accept> for a 1:1 call, in the WA-Web format (metadata +
 // single rate — the peer keeps the call alive with this; capability+both-rates fails).
-func (e *engine) sendAccept(callID string, to, creator types.JID) {
+func (e *engine) sendAccept(callID string) error {
 	e.mu.Lock()
 	m := e.calls[callID]
-	if m == nil || !m.acceptPending {
+	if m == nil {
 		e.mu.Unlock()
-		return
+		return fmt.Errorf("meowcaller: unknown call %s", callID)
 	}
+	to, creator := m.from, m.creator
 	isVideo := m.localVideo || m.remoteVideo
-	m.acceptPending = false
 	e.mu.Unlock()
 
 	accept := signaling.BuildAccept(&signaling.AcceptParams{
@@ -709,12 +806,12 @@ func (e *engine) sendAccept(callID string, to, creator types.JID) {
 		Metadata:   waBinary.Attrs{"peer_abtest_bucket_id_list": "125208,94276"},
 		Video:      isVideo,
 	})
-	accept.Attrs["id"] = e.c.wa.DangerousInternals().GenerateRequestID()
-	if err := e.c.wa.DangerousInternals().SendNode(context.Background(), accept); err != nil {
-		e.c.log.Error().Err(err).Str("call_id", callID).Msg("send accept failed")
-		return
+	accept.Attrs["id"] = e.nextCallNodeID()
+	if err := e.transmitCallNode(context.Background(), accept); err != nil {
+		return fmt.Errorf("meowcaller: send accept: %w", err)
 	}
-	e.c.log.Info().Str("call_id", callID).Bool("video", isVideo).Msg("accepted (after mute_v2)")
+	e.c.log.Info().Str("call_id", callID).Bool("video", isVideo).Msg("accepted")
+	return nil
 }
 
 // reject declines an inbound call.
@@ -747,6 +844,71 @@ func (e *engine) hangup(c *Call) error {
 		return fmt.Errorf("send terminate: %w", err)
 	}
 	return nil
+}
+
+// sendMuteState announces this side's microphone state to the peer with
+// <mute_v2>, addressed like the call's other signaling.
+func (e *engine) sendMuteState(callID string, muted bool) error {
+	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/694e8185d12493f7f3d5f09082e647da8b0f91ec/src/voip/direct_control.rs#L9-L31
+	e.mu.Lock()
+	m := e.calls[callID]
+	if m == nil {
+		e.mu.Unlock()
+		return fmt.Errorf("meowcaller: unknown call %s", callID)
+	}
+	to, creator := m.from, m.creator
+	if m.group {
+		to = types.NewJID(callID, "call")
+	}
+	e.mu.Unlock()
+	state := "0"
+	if muted {
+		state = "1"
+	}
+	node := signaling.BuildMuteV2(callID, to, creator, state)
+	node.Attrs["id"] = e.nextCallNodeID()
+	if err := e.transmitCallNode(context.Background(), node); err != nil {
+		return fmt.Errorf("meowcaller: send mute_v2: %w", err)
+	}
+	e.c.log.Debug().Str("call_id", callID).Bool("muted", muted).Msg("announced local mute state")
+	return nil
+}
+
+// announceInitialMuteState sends the caller's first <mute_v2> once the callee has
+// preaccepted and our media is flowing, so the callee learns our microphone state.
+// Waiting for the preaccept makes sure the callee has registered the offer before
+// the mute_v2 reaches it.
+func (e *engine) announceInitialMuteState(callID string, call *Call) {
+	if call == nil {
+		return
+	}
+	e.mu.Lock()
+	m := e.calls[callID]
+	ready := m != nil && !m.group && m.direction == CallDirectionOutgoing && m.peerPreaccepted && m.mediaFlowing
+	e.mu.Unlock()
+	if !ready || (e.c.wa != nil && e2ehook.InitialMuteAnnouncementSkipped(e.c.wa)) {
+		return
+	}
+	call.muteSendMu.Lock()
+	defer call.muteSendMu.Unlock()
+	muted, first := call.claimInitialMuteAnnouncement()
+	if !first {
+		return
+	}
+	if err := e.sendMuteState(callID, muted); err != nil {
+		e.c.log.Warn().Err(err).Str("call_id", callID).Msg("initial mute_v2 announcement failed")
+	}
+}
+
+// markMediaFlowing records that an outgoing call's first RTP went out and
+// announces the initial mute state when the peer has already preaccepted.
+func (e *engine) markMediaFlowing(callID string, call *Call) {
+	e.mu.Lock()
+	if m := e.calls[callID]; m != nil {
+		m.mediaFlowing = true
+	}
+	e.mu.Unlock()
+	e.announceInitialMuteState(callID, call)
 }
 
 // onRelay records relay data from a relaylatency/transport/ack stanza and starts media
@@ -788,7 +950,7 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 }
 
 // onRelayLatency answers the caller's relaylatency probes (the callee's half of the
-// relay election). It does NOT send the accept — that is deferred until <mute_v2>.
+// relay election). It does not send the accept; Answer does.
 func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
 	m := e.lookup(ev.CallID)
 	if m == nil || m.direction != CallDirectionIncoming {
@@ -837,14 +999,17 @@ func (e *engine) onPreAccept(ev *events.CallPreAccept) {
 	if m.call != nil && m.call.State() == CallPhaseCalling {
 		m.call.setPhase(CallPhaseRinging)
 	}
-	if device, ok := inviteDeviceCapability(ev.From, ev.Data); ok {
-		e.mu.Lock()
-		if current := e.calls[ev.CallID]; current != nil {
+	device, hasDevice := inviteDeviceCapability(ev.From, ev.Data)
+	e.mu.Lock()
+	if current := e.calls[ev.CallID]; current != nil {
+		if hasDevice {
 			current.invitePeerDevice = device
 		}
-		e.mu.Unlock()
+		current.peerPreaccepted = true
 	}
-	e.c.log.Debug().
+	e.mu.Unlock()
+	e.announceInitialMuteState(ev.CallID, m.call)
+	e.c.log.Info().
 		Str("call_id", ev.CallID).
 		Str("from", ev.From.String()).
 		Str("platform", ev.RemotePlatform).
@@ -909,7 +1074,8 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 	if m.call != nil {
 		m.call.markPeerAccepted()
 	}
-	e.c.log.Info().
+	e.dismissOtherCalleeDevices(ev.CallID, ev.From, terminateReasonAcceptedElsewhere)
+	e.c.log.Debug().
 		Str("call_id", ev.CallID).
 		Str("from", ev.From.String()).
 		Str("platform", ev.RemotePlatform).
@@ -963,20 +1129,99 @@ func preferQualifiedPeer(current string, signaled types.JID) string {
 	return signaled.String()
 }
 
-// onReject tears down an outgoing call when the peer declines it.
+const (
+	terminateReasonAcceptedElsewhere = "accepted_elsewhere"
+	terminateReasonRejectedElsewhere = "rejected_elsewhere"
+	rejectReasonBusy                 = "busy"
+	rejectReasonEnc                  = "enc"
+)
+
+// onReject handles a <reject>. Only a decline of our outgoing 1:1 call ends it.
+// A reject speaks for the device that sent it: busy or enc means that device
+// cannot take the call while the callee's other devices still ring, a group
+// participant's reject is that participant's, and on an inbound call it comes
+// from another device of this account declining for itself (the caller's
+// <terminate> is what ends the call there).
 func (e *engine) onReject(ev *events.CallReject) {
+	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/694e8185d12493f7f3d5f09082e647da8b0f91ec/src/voip/direct_ingress.rs#L506-L520
 	m := e.lookup(ev.CallID)
 	if m == nil {
 		return
 	}
+	reason := ""
+	if ev.Data != nil {
+		reason = ev.Data.AttrGetter().OptionalString("reason")
+	}
 	e.c.log.Info().
 		Str("call_id", ev.CallID).
 		Str("from", ev.From.String()).
+		Str("reason", reason).
 		Msg("peer rejected call")
 	e.c.diag.Emit("meta", map[string]any{
-		"event": "peer_reject", "call_id": ev.CallID, "from": ev.From.String(),
+		"event": "peer_reject", "call_id": ev.CallID, "from": ev.From.String(), "reason": reason,
 	})
+	switch {
+	case m.group:
+		e.c.log.Debug().Str("call_id", ev.CallID).Msg("group participant reject keeps the call")
+		return
+	case m.direction == CallDirectionIncoming:
+		e.c.log.Debug().Str("call_id", ev.CallID).Msg("reject on an inbound call; waiting for the caller's terminate")
+		return
+	case reason == rejectReasonBusy || reason == rejectReasonEnc:
+		e.c.log.Debug().Str("call_id", ev.CallID).Msg("per-device reject; other callee devices keep ringing")
+		return
+	}
+	e.dismissOtherCalleeDevices(ev.CallID, ev.From, terminateReasonRejectedElsewhere)
 	e.finishCall(ev.CallID, "rejected")
+}
+
+// dismissOtherCalleeDevices tells the callee devices an outgoing offer rang,
+// except the one that answered or declined, to stop ringing. WhatsApp leaves this
+// to the caller: one <terminate reason=...> per device, addressed to the device.
+func (e *engine) dismissOtherCalleeDevices(callID string, answerer types.JID, reason string) {
+	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/694e8185d12493f7f3d5f09082e647da8b0f91ec/src/voip/direct_ingress.rs#L522-L604
+	e.mu.Lock()
+	m := e.calls[callID]
+	if m == nil || m.group || m.direction != CallDirectionOutgoing || len(m.rungDevices) == 0 {
+		e.mu.Unlock()
+		return
+	}
+	devices := m.rungDevices
+	m.rungDevices = nil
+	creator := m.creator
+	e.mu.Unlock()
+	if reason == terminateReasonAcceptedElsewhere && !sharesUserWithAny(devices, answerer) {
+		// The accept names its sender in another identity space than the devices we
+		// rang (a phone-number JID for a LID offer), so the answering device cannot
+		// be told apart from its siblings, and dismissing them could end the call
+		// that was just accepted.
+		e.c.log.Debug().Str("call_id", callID).Str("from", answerer.String()).Msg("accept sender not among rung devices; not dismissing siblings")
+		return
+	}
+	for _, dev := range devices {
+		if dev.User == answerer.User && dev.Server == answerer.Server && dev.Device == answerer.Device {
+			continue
+		}
+		term := signaling.BuildTerminate(&signaling.TerminateParams{
+			CallID: callID, To: dev, CallCreator: creator, Reason: &reason,
+		})
+		term.Attrs["id"] = e.nextCallNodeID()
+		if err := e.transmitCallNode(context.Background(), term); err != nil {
+			e.c.log.Warn().Err(err).Str("call_id", callID).Str("device", dev.String()).Msg("dismiss callee device failed")
+			continue
+		}
+		e.c.log.Debug().Str("call_id", callID).Str("device", dev.String()).Str("reason", reason).Msg("dismissed callee device")
+	}
+}
+
+// sharesUserWithAny reports whether jid has the user and server of any device.
+func sharesUserWithAny(devices []types.JID, jid types.JID) bool {
+	for _, dev := range devices {
+		if dev.User == jid.User && dev.Server == jid.Server {
+			return true
+		}
+	}
+	return false
 }
 
 // rlProbe is one relay candidate from a relaylatency probe.
@@ -1017,6 +1262,11 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 		callID := ""
 		if en := findChild(ack, "error"); en != nil {
 			callID = en.AttrGetter().String("call-id")
+		}
+		if ackType := ack.AttrGetter().OptionalString("type"); ackType != "" && ackType != "offer" {
+			e.c.log.Warn().Str("call_id", callID).Str("error_code", errCode).Str("ack_type", ackType).
+				Msg("server error ack on a call stanza; keeping the call")
+			return
 		}
 		e.c.log.Warn().Str("call_id", callID).Str("error_code", errCode).Msg("call rejected by server")
 		e.finishCall(callID, "server:"+errCode)
@@ -1060,15 +1310,18 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 	e.sendCallerRelayLatency(callID, ack)
 }
 
-// onCallRaw sees every raw <call> node before whatsmeow processes it. It fires the
-// deferred <accept> when the caller's first <mute_v2> arrives (whatsmeow surfaces no
-// mute event, so this is the only place we see it).
 // onCallRaw inspects a raw <call> node before whatsmeow processes it. It returns true when
 // it has fully handled the node (including sending the appropriate ack), so the caller skips
 // whatsmeow's generic typeless ack.
 func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 	kids := callNode.GetChildren()
 	if len(kids) == 0 {
+		return false
+	}
+	if kids[0].Tag == "offer" && offerQueuedTooLong(callNode) {
+		if callID := kids[0].AttrGetter().OptionalString("call-id"); callID != "" {
+			e.markStaleOffer(callID)
+		}
 		return false
 	}
 	switch kids[0].Tag {
@@ -1096,32 +1349,17 @@ func (e *engine) onCallRaw(callNode *waBinary.Node) bool {
 		}
 		muteState := mv.String("mute-state")
 		muted := muteState == "1"
-		// The deferred <accept> fires on the FIRST mute_v2 only — it arrives right after
-		// the relaylatency/transport. Later mute_v2 nodes are in-call mute-state changes
-		// (e.g. 1→0) and must not re-run the accept path on an already-accepted call.
-		e.mu.Lock()
-		m := e.calls[callID]
-		pending := m != nil && m.acceptPending
-		e.mu.Unlock()
-		if m != nil && m.call != nil {
+		// whatsmeow surfaces no mute event, so the peer's mute state is read here.
+		if m := e.lookup(callID); m != nil && m.call != nil {
 			if fn := m.call.onMuteStateFn(); fn != nil {
 				fn(muted)
 			}
 		}
-		if !pending {
-			e.c.log.Debug().
-				Str("call_id", callID).
-				Str("mute_state", muteState).
-				Bool("muted", muted).
-				Msg("mute_v2 observed; call not awaiting accept")
-			return false
-		}
-		e.c.log.Info().
+		e.c.log.Debug().
 			Str("call_id", callID).
 			Str("mute_state", muteState).
 			Bool("muted", muted).
-			Msg("first mute_v2 received; sending deferred accept")
-		e.sendAccept(callID, callNode.AttrGetter().JID("from"), mv.JID("call-creator"))
+			Msg("mute_v2 observed")
 		return false
 	case "video":
 		// Acknowledge the <video> stanza with type="video" — the mid-call video-upgrade
@@ -1606,30 +1844,32 @@ func attrUint(n *waBinary.Node, key string) uint32 {
 	return uint32(v)
 }
 
-func attrUintOK(n *waBinary.Node, key string) (uint32, bool) {
-	s := n.AttrGetter().String(key)
-	if s == "" {
-		return 0, false
+// relayTokenID is the index of the relay <token> a <te2> endpoint signs its
+// allocate with. A cross-region relay names it xtoken_id instead of token_id;
+// defaulting that to 0 signs with another relay's token and the relay refuses
+// the allocate with 452. A valid token_id still wins.
+func relayTokenID(n *waBinary.Node) uint32 {
+	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/694e8185d12493f7f3d5f09082e647da8b0f91ec/wacore/src/voip_control/relay_parse.rs#L293-L298
+	ag := n.AttrGetter()
+	if v, err := strconv.ParseUint(ag.OptionalString("token_id"), 10, 32); err == nil {
+		return uint32(v)
 	}
-	v, err := strconv.ParseUint(s, 10, 32)
-	if err != nil {
-		return 0, false
+	if v, err := strconv.ParseUint(ag.OptionalString("xtoken_id"), 10, 32); err == nil {
+		return uint32(v)
 	}
-	return uint32(v), true
+	return 0
 }
 
-// relayTokenID prefers token_id and falls back to xtoken_id, which a cross-region
-// (xpop) relay sends instead. Pairing such a relay with token_id's default 0 pairs
-// it with another relay's token, and the relay refuses the allocate with 452
-// "Xor Relayed Address Mismatch".
-func relayTokenID(n *waBinary.Node) (id uint32, fromXToken bool) {
-	if v, ok := attrUintOK(n, "token_id"); ok {
-		return v, false
+// relayTokenFromXToken reports whether a <te2> endpoint's token index came
+// from xtoken_id (cross-region relay) rather than token_id, mirroring
+// relayTokenID's precedence (a valid token_id still wins).
+func relayTokenFromXToken(n *waBinary.Node) bool {
+	ag := n.AttrGetter()
+	if _, err := strconv.ParseUint(ag.OptionalString("token_id"), 10, 32); err == nil {
+		return false
 	}
-	if v, ok := attrUintOK(n, "xtoken_id"); ok {
-		return v, true
-	}
-	return 0, false
+	_, err := strconv.ParseUint(ag.OptionalString("xtoken_id"), 10, 32)
+	return err == nil
 }
 
 const maxRelayTokens = 64
@@ -1686,14 +1926,13 @@ func parseRelayData(node *waBinary.Node) *relayData {
 		if len(ab) != 6 { // IPv4:port only (IPv6 endpoints skipped)
 			continue
 		}
-		tokenID, fromXToken := relayTokenID(child)
 		ep := relayEndpoint{
 			relayID:     attrUint(child, "relay_id"),
 			relayName:   child.AttrGetter().String("relay_name"),
-			tokenID:     tokenID,
+			tokenID:     relayTokenID(child),
 			authTokenID: attrUint(child, "auth_token_id"),
 			isFNA:       child.AttrGetter().String("is_fna") == "1",
-			xpop:        fromXToken,
+			xpop:        relayTokenFromXToken(child),
 			addresses: []relayAddress{{
 				ipv4: fmt.Sprintf("%d.%d.%d.%d", ab[0], ab[1], ab[2], ab[3]),
 				port: binary.BigEndian.Uint16(ab[4:6]),

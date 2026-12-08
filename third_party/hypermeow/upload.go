@@ -81,6 +81,16 @@ func (cli *Client) UploadSticker(ctx context.Context, plaintext []byte) (UploadR
 	return cli.upload(ctx, plaintext, MediaImage, "sticker", nil)
 }
 
+// UploadChatWallpaper uploads a chat wallpaper image using the chat-wallpaper
+// media key domain ("WhatsApp Chat Wallpaper Keys") and the
+// "chat-wallpaper-image" MMS path — the same primitive the Baileys shared
+// chat-theme script uses (manual HKDF + upload to /mms/chat-wallpaper-image/).
+// The response fields map straight into ChatCustomImageWallpaper.
+// (Added for Flora-Go shared chat theme plugins.)
+func (cli *Client) UploadChatWallpaper(ctx context.Context, plaintext []byte) (UploadResponse, error) {
+	return cli.upload(ctx, plaintext, MediaChatWallpaper, "chat-wallpaper-image", nil)
+}
+
 // UploadStickerPackThumbnail uses the parent pack's master media key with the
 // distinct thumbnail key domain. StickerPackMessage has no second media key.
 func (cli *Client) UploadStickerPackThumbnail(ctx context.Context, plaintext, packMediaKey []byte) (UploadResponse, error) {

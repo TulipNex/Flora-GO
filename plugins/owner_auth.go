@@ -2,7 +2,11 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 
 	"wabot-go/internal/config"
 	"wabot-go/internal/identity"
@@ -14,15 +18,118 @@ import (
 	"github.com/polymorfa/hypermeow/types/events"
 )
 
+// ownerLIDs adalah LID yang sudah terbukti milik owner (dipelajari dari
+// pesan owner yang berhasil di-resolve PN-nya, lalu disimpan ke
+// owner_lids.json supaya tahan restart). Perlu karena pesan owner sering
+// datang hanya sebagai LID tanpa SenderAlt, dan peta LID<->PN di store
+// tidak selalu punya pasangannya — akibatnya IsOwner kadang gagal dan
+// gerbang moderasi menolak owner secara acak (terlihat 2026-12-07:
+// .themeanim ditolak 17:14, lolos 17:15, .themestock ditolak 17:18,
+// padahal pengirimnya sama).
+var (
+	ownerLIDsMu sync.RWMutex
+	ownerLIDs   = map[string]string{} // LID user-part -> PN user-part owner
+)
+
+func init() {
+	loadOwnerLIDs()
+}
+
+func ownerLIDsPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "owner_lids.json"
+	}
+	return filepath.Join(filepath.Dir(exe), "owner_lids.json")
+}
+
+func loadOwnerLIDs() {
+	data, err := os.ReadFile(ownerLIDsPath())
+	if err != nil {
+		return
+	}
+	var m map[string]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return
+	}
+	ownerLIDsMu.Lock()
+	defer ownerLIDsMu.Unlock()
+	for lid, pn := range m {
+		if lid != "" && pn != "" && isOwnerPNString(pn) {
+			ownerLIDs[lid] = pn
+		}
+	}
+}
+
+func saveOwnerLIDs() {
+	ownerLIDsMu.RLock()
+	m := make(map[string]string, len(ownerLIDs))
+	for lid, pn := range ownerLIDs {
+		m[lid] = pn
+	}
+	ownerLIDsMu.RUnlock()
+	data, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(ownerLIDsPath(), data, 0644)
+}
+
+func isOwnerPNString(pn string) bool {
+	for _, owner := range config.OwnerNumbers {
+		if pn == owner {
+			return true
+		}
+	}
+	return false
+}
+
+// learnOwnerLID mencatat LID pengirim sebagai milik owner, dipanggil saat
+// PN pengirim terbukti owner (lewat SenderAlt atau resolve). Disimpan ke
+// disk supaya gerbang owner tidak bergantung pada ada-tidaknya SenderAlt
+// di tiap pesan.
+func learnOwnerLID(mctx *store.MessageContext, pn types.JID) {
+	lidUser := identity.UserPart(mctx.Sender)
+	pnUser := identity.UserPart(pn)
+	if lidUser == "" || pnUser == "" || !isOwnerPNString(pnUser) {
+		return
+	}
+	ownerLIDsMu.Lock()
+	_, known := ownerLIDs[lidUser]
+	if !known {
+		ownerLIDs[lidUser] = pnUser
+	}
+	ownerLIDsMu.Unlock()
+	if !known {
+		saveOwnerLIDs()
+	}
+}
+
+func isKnownOwnerLID(jid types.JID) bool {
+	lidUser := identity.UserPart(jid)
+	if lidUser == "" {
+		return false
+	}
+	ownerLIDsMu.RLock()
+	defer ownerLIDsMu.RUnlock()
+	pn, ok := ownerLIDs[lidUser]
+	return ok && isOwnerPNString(pn)
+}
+
 // IsOwner mengecek apakah pengirim pesan adalah salah satu owner bot.
 func IsOwner(mctx *store.MessageContext) bool {
 	if isJIDOwner(mctx.Sender) {
 		return true
 	}
 	if mctx.RawEvt != nil && isJIDOwner(mctx.RawEvt.Info.SenderAlt) {
+		learnOwnerLID(mctx, mctx.RawEvt.Info.SenderAlt)
 		return true
 	}
 	if pn, ok := resolveSenderPN(mctx); ok && isJIDOwner(pn) {
+		learnOwnerLID(mctx, pn)
+		return true
+	}
+	if isKnownOwnerLID(mctx.Sender) {
 		return true
 	}
 	return isSelfSender(mctx) && SelfCommandEnabled()

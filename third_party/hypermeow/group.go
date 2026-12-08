@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"go.mau.fi/util/exslices"
 
@@ -349,6 +350,48 @@ func (cli *Client) SetGroupPhoto(ctx context.Context, jid types.JID, avatar []by
 		To:        types.ServerJID,
 		Target:    jid,
 		Content:   content,
+	})
+	if errors.Is(err, ErrIQNotAcceptable) {
+		return "", wrapIQError(ErrInvalidImageFormat, err)
+	} else if err != nil {
+		return "", err
+	}
+	if avatar == nil {
+		return "remove", nil
+	}
+	pictureID, ok := resp.GetChildByTag("picture").Attrs["id"].(string)
+	if !ok {
+		return "", fmt.Errorf("didn't find picture ID in response")
+	}
+	return pictureID, nil
+}
+
+// SetProfilePhoto updates the profile picture of the logged-in account
+// itself on WhatsApp. Same w:profile:picture iq as SetGroupPhoto, EXCEPT
+// the target attribute must be OMITTED for self: Baileys omits target when
+// the picture belongs to our own account, and the server silently never
+// answers an iq that carries target=<own JID> (it just times out after
+// 75s — and while it waits, the bot's serial dispatch freezes every other
+// message too). Timeout dipendekkan ke 30 detik supaya kegagalan tidak
+// membekukan bot selama itu. The avatar should be a JPEG photo, other
+// formats may be rejected with ErrInvalidImageFormat. The bytes can be nil
+// to remove the photo. Returns the new picture ID.
+// (Added for Flora-Go: hypermeow exposes no own-profile-photo setter.)
+func (cli *Client) SetProfilePhoto(ctx context.Context, avatar []byte) (string, error) {
+	var content any
+	if avatar != nil {
+		content = []waBinary.Node{{
+			Tag:     "picture",
+			Attrs:   waBinary.Attrs{"type": "image"},
+			Content: avatar,
+		}}
+	}
+	resp, err := cli.sendIQ(ctx, infoQuery{
+		Namespace: "w:profile:picture",
+		Type:      iqSet,
+		To:        types.ServerJID,
+		Content:   content,
+		Timeout:   30 * time.Second,
 	})
 	if errors.Is(err, ErrIQNotAcceptable) {
 		return "", wrapIQError(ErrInvalidImageFormat, err)

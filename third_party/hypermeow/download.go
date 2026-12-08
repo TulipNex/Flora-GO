@@ -50,6 +50,8 @@ const (
 	MediaStickerPackThumbnail MediaType = "WhatsApp Sticker Pack Thumbnail Keys"
 	MediaStickerPack          MediaType = "WhatsApp Sticker Pack Keys"
 	MediaLinkThumbnail        MediaType = "WhatsApp Link Thumbnail Keys"
+
+	MediaChatWallpaper MediaType = "WhatsApp Chat Wallpaper Keys"
 )
 
 // DownloadableMessage represents a protobuf message that contains attachment info.
