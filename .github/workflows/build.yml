@@ -1,5 +1,10 @@
 name: Build Florian
 
+# Membuat Release butuh tulis ke repo; tanpa ini token GitHub Actions
+# cuma bisa baca dan langkah Release gagal (403).
+permissions:
+  contents: write
+
 on:
   push:
     branches: [main]
