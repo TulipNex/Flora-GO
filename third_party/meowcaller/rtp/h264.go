@@ -110,14 +110,6 @@ func PackageH264STAPA(nalus [][]byte) []byte {
 	return out
 }
 
-// PacketizeAnnexBAccessUnit splits one complete Annex-B access unit into the RTP payloads
-// a WhatsApp receiver expects: every media NAL unit becomes a single-NAL payload when it
-// fits the MTU budget or a FU-A run otherwise, and the leading small non-VCL units (SPS,
-// PPS, SEI) pack into one STAP-A payload. Encoder-only AUD units and SEI before the first
-// VCL unit are dropped, matching WhatsApp's own senders.
-//
-// Fragmentation is per NAL, never across NAL boundaries: a FU-A whose body still carried
-// Annex-B start codes makes receivers see an SPS-typed fragment, so they never treat the
 // frame as a keyframe and never decode the stream.
 func PacketizeAnnexBAccessUnit(au []byte) [][]byte {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/d1e0791fa3722f9d1664cefc4b0d51beef104aa0/wacore/src/voip/h264.rs#L324-L399

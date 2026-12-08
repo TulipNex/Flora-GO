@@ -14,7 +14,7 @@ require (
 	github.com/pdfcpu/pdfcpu v0.16.1
 	github.com/polymorfa/hypermeow v0.0.0-20261010085506-b0e8e85a4075
 	github.com/polymorfa/libsignal-protocol-go v0.2.3-0.20260806162910-a2adef2e8a11
-	github.com/purpshell/meowcaller v0.0.0-20260906234207-c48c3e2a243c
+	github.com/purpshell/meowcaller v0.0.0-20261208073839-59cb69003f2b
 	github.com/robertkrimen/otto v0.5.1
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/xuri/excelize/v2 v2.11.0
@@ -88,11 +88,19 @@ require (
 replace github.com/polymorfa/hypermeow => ./third_party/hypermeow
 
 // replace meowcaller dengan salinan lokal ter-patch (third_party/meowcaller, pin
-// c48c3e2 = require di atas). Satu perubahan di engine_media.go + rtp/h264.go:
-// pengirim video tidak lagi menjejalkan seluruh access unit Annex-B ke SATU
-// FU-A. Fragmentasi sekarang per NAL (single NAL / STAP-A untuk SPS+PPS / FU-A
-// untuk NAL besar), karena penerima WhatsApp men-depacketize per NAL dan hanya
-// mengenali IDR dari NAL slice — versi lama membuat setiap frame terlihat
-// seperti SPS sehingga panggilan tersambung tapi gambar tidak pernah tampil.
+// 59cb690 = require di atas, rilis 8 Des 2026). Patch lokal yang dipertahankan:
+// - rtp/h264.go + engine_media.go: fragmentasi video per NAL (single NAL /
+//   STAP-A untuk SPS+PPS / FU-A untuk NAL besar), karena penerima WhatsApp
+//   men-depacketize per NAL dan hanya mengenali IDR dari NAL slice — versi
+//   lama membuat setiap frame terlihat seperti SPS sehingga panggilan
+//   tersambung tapi gambar tidak pernah tampil.
+// - engine.go: sendCallerTransport (jawab accept dengan transport) dan
+//   sendCallerRelayLatency (umumkan relay ke callee), plus penanganan ack
+//   relaylatency/transport; diagRelayEndpoints; dukungan relay lintas-region
+//   (xtoken_id/xpop, c2r_rtt, xrtt_ms, raw te2).
+// - engine_media.go: jangan majukan panggilan 1:1 ke Connecting saat media
+//   pre-warm (supaya Ringing dan caller transport tidak terlewat); diagnostik
+//   STUN allocate (sukses/gagal/tipe tak dikenal).
+// - stun/stun.go: ParseStunError (kode + alasan) dan StunMessageTypeName.
 // Saat update fork: clone di pin baru, terapkan ulang patch, sesuaikan require.
 replace github.com/purpshell/meowcaller => ./third_party/meowcaller

@@ -40,6 +40,13 @@ func RegisterSetPP(r *Registry) {
 		Category:    CategoryGrup,
 		Handler:     handleSetPP,
 	})
+	r.Register(Command{
+		Name:        "setppbot",
+		Aliases:     []string{"setbotpp"},
+		Description: "Ganti foto profil bot (.setppbot reply/kirim gambar atau .setppbot <url>)",
+		Category:    CategoryOwner,
+		Handler:     handleSetPPBot,
+	})
 }
 
 func setppHelp() string {
@@ -88,6 +95,52 @@ func handleSetPP(ctx context.Context, mctx *store.MessageContext) error {
 	}
 
 	return store.ReplyText(ctx, mctx, "Foto grup berhasil diganti.")
+}
+
+// handleSetPPBot mengganti foto profil BOT sendiri (bukan grup).
+// Jalur gambar dan penyiapan JPEG-nya sama persis dengan .setpp
+// (setppSourceBytes + setppPrepareJPEG), hanya targetnya akun bot —
+// lewat SetProfilePhoto yang ditambahkan ke hypermeow vendored
+// (iq w:profile:picture yang sama dengan SetGroupPhoto, target JID bot).
+// Owner saja, dan bisa dipakai di chat mana pun (DM/grup).
+func handleSetPPBot(ctx context.Context, mctx *store.MessageContext) error {
+	if !IsOwner(mctx) {
+		return store.ReplyText(ctx, mctx, "Hanya owner yang bisa mengganti foto profil bot.")
+	}
+
+	mediaBytes, err := setppSourceBytes(ctx, mctx)
+	if err != nil {
+		if errors.Is(err, errSetppNoMedia) {
+			return store.ReplyText(ctx, mctx, setppBotHelp())
+		}
+		return store.ReplyText(ctx, mctx, err.Error())
+	}
+
+	jpegBytes, err := setppPrepareJPEG(ctx, mediaBytes)
+	if err != nil {
+		return store.ReplyText(ctx, mctx, Fail("Gagal siapkan foto", err))
+	}
+
+	if _, err := mctx.Client.SetProfilePhoto(ctx, jpegBytes); err != nil {
+		if errors.Is(err, whatsmeow.ErrInvalidImageFormat) {
+			return store.ReplyText(ctx, mctx, "Gambar tidak valid, pakai JPG atau PNG.")
+		}
+		return store.ReplyText(ctx, mctx, Fail("Gagal ganti foto profil bot", err))
+	}
+
+	return store.ReplyText(ctx, mctx, "Foto profil bot berhasil diganti.")
+}
+
+func setppBotHelp() string {
+	return Help(HelpSpec{
+		Title:   "Ganti foto profil bot",
+		Cmd:     "Setppbot",
+		Formats: []string{".setppbot <reply/caption>"},
+		Params: []string{
+			"reply   : reply foto",
+			"caption : kirim foto dengan caption",
+		},
+	})
 }
 
 var errSetppNoMedia = errors.New("no media")

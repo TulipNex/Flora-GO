@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 
 	whatsmeow "github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waAICommon"
@@ -110,19 +112,27 @@ type HyperlinkItem struct {
 // AddMarkdownWithLinks menambahkan teks markdown yang menyertakan inline hyperlinks
 // sehingga anchor text di dalam tanda kurung siku [Anchor] dapat diklik langsung di WhatsApp.
 func (b *AIRichBuilder) AddMarkdownWithLinks(text string, links ...HyperlinkItem) *AIRichBuilder {
+	linkedText := text
 	entities := make([]map[string]any, 0, len(links))
-	for _, l := range links {
+	for i, l := range links {
+		key := fmt.Sprintf("NIXEL_HYPERLINK_%d", i)
+		// V4.7: ganti [Anchor] dengan tag {{KEY}}url{{/KEY}} supaya
+		// klien tahu span mana yang jadi tautan.
+		linkedText = strings.ReplaceAll(linkedText, "["+l.Text+"]", "{{"+key+"}}"+l.URL+"{{/"+key+"}}")
 		entities = append(entities, map[string]any{
-			"__typename":   "GenAIInlineLinkItem",
-			"url":          l.URL,
-			"display_name": l.Text,
-			"is_trusted":   true,
+			"key": key,
+			"metadata": map[string]any{
+				"__typename":   "GenAIInlineLinkItem",
+				"url":          l.URL,
+				"display_name": l.Text,
+				"is_trusted":   true,
+			},
 		})
 	}
 
 	primitive := map[string]any{
 		"__typename":      "GenAIMarkdownTextUXPrimitive",
-		"text":            text,
+		"text":            linkedText,
 		"inline_entities": entities,
 	}
 
@@ -139,7 +149,113 @@ func (b *AIRichBuilder) AddMarkdownWithLinks(text string, links ...HyperlinkItem
 	return b
 }
 
+// LatexItem mendefinisikan rumus LaTeX inline di dalam teks markdown.
+type LatexItem struct {
+	Expression   string  `json:"latex_expression"`
+	ImageURL     string  `json:"url"`
+	Width        int     `json:"width"`
+	Height       int     `json:"height"`
+	FontHeight   float64 `json:"font_height"`
+	Padding      float64 `json:"padding"`
+	MimeType     string  `json:"mime_type"`
+	ExpirationMs string  `json:"expiration_timestamp_ms"`
+}
+
+// AddMarkdownWithLatex menambahkan teks markdown yang menyertakan rumus LaTeX,
+// mengikuti format pesan Meta AI asli: teks dan rumus dikirim sebagai section
+// terpisah yang berselang-seling — teks biasa sebagai GenAIMarkdownTextUXPrimitive,
+// tiap rumus sebagai section sendiri bertipe GenAILatexUXPrimitive (dengan
+// nested `item`, mime_type dan expiration_timestamp_ms). [Ekspresi] di dalam
+// teks menandai posisi tiap rumus. Gambar rumus HARUS berupa URL media WhatsApp
+// (mmg.whatsapp.net, hasil upload) — URL web biasa tidak dimuat klien.
+// Submessage dikirim sebagai TEXT berisi teks asli, sama seperti Meta AI asli.
+func (b *AIRichBuilder) AddMarkdownWithLatex(text string, items ...LatexItem) *AIRichBuilder {
+	addTextSection := func(t string) {
+		if t == "" {
+			return
+		}
+		b.sections = append(b.sections, map[string]any{
+			"view_model": map[string]any{
+				"__typename": "GenAISingleLayoutViewModel",
+				"primitive": map[string]any{
+					"__typename": "GenAIMarkdownTextUXPrimitive",
+					"text":       t,
+				},
+			},
+		})
+	}
+
+	rest := text
+	for _, it := range items {
+		marker := "[" + it.Expression + "]"
+		idx := strings.Index(rest, marker)
+		if idx < 0 {
+			continue
+		}
+		addTextSection(rest[:idx])
+		rest = rest[idx+len(marker):]
+
+		w := it.Width
+		if w == 0 {
+			w = 100
+		}
+		h := it.Height
+		if h == 0 {
+			h = 100
+		}
+		fh := it.FontHeight
+		if fh == 0 {
+			fh = 83.33333333333333
+		}
+		pad := it.Padding
+		if pad == 0 {
+			pad = 15
+		}
+		mt := it.MimeType
+		if mt == "" {
+			mt = "image/png"
+		}
+		exp := it.ExpirationMs
+		if exp == "" {
+			exp = fmt.Sprintf("%d", time.Now().Add(30*24*time.Hour).UnixMilli())
+		}
+		img := map[string]any{
+			"url":                     it.ImageURL,
+			"mime_type":               mt,
+			"expiration_timestamp_ms": exp,
+			"width":                   w,
+			"height":                  h,
+		}
+		b.sections = append(b.sections, map[string]any{
+			"view_model": map[string]any{
+				"__typename": "GenAISingleLayoutViewModel",
+				"primitive": map[string]any{
+					"latex_image":      img,
+					"latex_expression": it.Expression,
+					"font_height":      fh,
+					"padding":          pad,
+					"item": map[string]any{
+						"latex_image":      img,
+						"latex_expression": it.Expression,
+						"font_height":      fh,
+						"padding":          pad,
+					},
+					"__typename": "GenAILatexUXPrimitive",
+				},
+			},
+		})
+	}
+	addTextSection(rest)
+
+	b.submessages = append(b.submessages, &waAICommonDeprecated.AIRichResponseSubMessage{
+		MessageType: waAICommonDeprecated.AIRichResponseSubMessageType_AI_RICH_RESPONSE_TEXT.Enum(),
+		MessageText: proto.String(text),
+	})
+	return b
+}
+
 // AddCode menambahkan blok kode dengan syntax highlighting ter-tokenisasi.
+
 func (b *AIRichBuilder) AddCode(language, code string) *AIRichBuilder {
 	protoBlocks, unifiedBlocks := TokenizeCode(language, code)
 

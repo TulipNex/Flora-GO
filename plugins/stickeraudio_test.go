@@ -202,3 +202,21 @@ func TestStickerAudioVideoFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestStickerAudioTargetDuration(t *testing.T) {
+	cases := map[float64]float64{
+		0:    1,
+		-2:   1,
+		0.04: 0.1,
+		1.04: 1.0,
+		3.42: 3.4,
+		3.46: 3.5,
+		9.96: 10,
+		12:   10,
+	}
+	for in, want := range cases {
+		if got := stickerAudioTargetDuration(in); got != want {
+			t.Fatalf("stickerAudioTargetDuration(%v) = %v, ingin %v", in, got, want)
+		}
+	}
+}

@@ -90,6 +90,14 @@ func handleMessage(client *whatsmeow.Client, registry *plugins.Registry, evt *ev
 		}
 		selfCmd = true
 	}
+
+	// Balasan Meta AI untuk .metaai (plugins/metaai.go): ditangkap paling
+	// awal, sebelum gerbang owner/self-mode — pengirimnya JID Meta AI,
+	// bukan owner, jadi tanpa cabang ini balasan akan dibuang diam-diam.
+	// true = pesan ditelan dan diteruskan ke peminta.
+	if plugins.HandleMetaAIReply(client, evt) {
+		return
+	}
 	store.LogIncoming(client, evt, classifyAim(client, evt, text))
 
 	// Gerbang owner (ban user, ban grup, mode self/public) — dicek SEBELUM
@@ -263,6 +271,12 @@ func handleMessage(client *whatsmeow.Client, registry *plugins.Registry, evt *ev
 
 	// Tap tombol "Unduh" pada kartu hasil Shazam (id "shazam:dl:<trackID>").
 	if plugins.CheckShazamButtonTap(client, evt) {
+		return
+	}
+
+	// Tap tombol "Unduh" pada kartu carousel hasil Spotify
+	// (id "spotify:dl:<trackID>").
+	if plugins.CheckSpotifyDownloadTap(client, evt) {
 		return
 	}
 

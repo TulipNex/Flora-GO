@@ -90,7 +90,8 @@ func (c *CarouselCardBuilder) BuildCard() *waE2E.InteractiveMessage {
 		},
 		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
 			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
-				Buttons: c.buttons,
+				Buttons:        c.buttons,
+				MessageVersion: proto.Int32(1),
 			},
 		},
 	}
@@ -108,8 +109,9 @@ func (c *CarouselCardBuilder) BuildCard() *waE2E.InteractiveMessage {
 
 // CarouselBuilder merakit wadah induk pesan carousel WhatsApp.
 type CarouselBuilder struct {
-	bodyText string
-	cards    []*CarouselCardBuilder
+	bodyText   string
+	footerText string
+	cards      []*CarouselCardBuilder
 }
 
 // NewCarousel membuat instance baru untuk pesan carousel.
@@ -125,6 +127,12 @@ func (b *CarouselBuilder) SetBody(text string) *CarouselBuilder {
 	return b
 }
 
+// SetFooter mengatur teks footer pesan carousel.
+func (b *CarouselBuilder) SetFooter(text string) *CarouselBuilder {
+	b.footerText = text
+	return b
+}
+
 // AddCard menambahkan satu kartu ke dalam carousel.
 func (b *CarouselBuilder) AddCard(card *CarouselCardBuilder) *CarouselBuilder {
 	if card != nil {
@@ -135,23 +143,28 @@ func (b *CarouselBuilder) AddCard(card *CarouselCardBuilder) *CarouselBuilder {
 
 // Build merakit seluruh carousel menjadi *waE2E.Message siap kirim.
 func (b *CarouselBuilder) Build() *waE2E.Message {
+	cardType := waE2E.InteractiveMessage_CarouselMessage_HSCROLL_CARDS
 	cardMsgs := make([]*waE2E.InteractiveMessage, 0, len(b.cards))
 	for _, c := range b.cards {
 		cardMsgs = append(cardMsgs, c.BuildCard())
 	}
 
-	return &waE2E.Message{
-		InteractiveMessage: &waE2E.InteractiveMessage{
-			Body: &waE2E.InteractiveMessage_Body{
-				Text: proto.String(b.bodyText),
-			},
-			InteractiveMessage: &waE2E.InteractiveMessage_CarouselMessage_{
-				CarouselMessage: &waE2E.InteractiveMessage_CarouselMessage{
-					Cards: cardMsgs,
-				},
+	im := &waE2E.InteractiveMessage{
+		Body: &waE2E.InteractiveMessage_Body{
+			Text: proto.String(b.bodyText),
+		},
+		InteractiveMessage: &waE2E.InteractiveMessage_CarouselMessage_{
+			CarouselMessage: &waE2E.InteractiveMessage_CarouselMessage{
+				Cards:            cardMsgs,
+				MessageVersion:   proto.Int32(1),
+				CarouselCardType: &cardType,
 			},
 		},
 	}
+	if b.footerText != "" {
+		im.Footer = &waE2E.InteractiveMessage_Footer{Text: proto.String(b.footerText)}
+	}
+	return &waE2E.Message{InteractiveMessage: im}
 }
 
 // Send mengirim carousel ke chat tujuan melalui whatsmeow.

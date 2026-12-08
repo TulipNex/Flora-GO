@@ -125,6 +125,47 @@ func (b *A2UIBuilder) AddCardBox(cardID, title, description string) *A2UIBuilder
 }
 
 // AddURLButton menambahkan tombol URL di bawah kartu widget.
+// AddSectionCard menambahkan kartu berisi judul (variant bebas, mis. h1/h2/h3)
+// dan teks isi. Dipakai untuk membungkus blok teks agar tidak menempel di
+// pinggir bubble: A2UI v0.9 tidak punya properti padding, tapi renderer
+// Bloks memberi padding di dalam Card, sedangkan Text langsung di root
+// Column tampil rapat ke tepi surface.
+func (b *A2UIBuilder) AddSectionCard(cardID, title, titleVariant, body string) *A2UIBuilder {
+	if titleVariant == "" {
+		titleVariant = "h2"
+	}
+	contentID := cardID + "_content"
+	titleID := cardID + "_title"
+	bodyID := cardID + "_body"
+
+	b.components = append(b.components,
+		map[string]any{
+			"id":        cardID,
+			"component": "Card",
+			"child":     contentID,
+		},
+		map[string]any{
+			"id":        contentID,
+			"component": "Column",
+			"children":  []string{titleID, bodyID},
+		},
+		map[string]any{
+			"id":        titleID,
+			"component": "Text",
+			"text":      title,
+			"variant":   titleVariant,
+		},
+		map[string]any{
+			"id":        bodyID,
+			"component": "Text",
+			"text":      body,
+			"variant":   "body",
+		},
+	)
+	b.rootChild = append(b.rootChild, cardID)
+	return b
+}
+
 func (b *A2UIBuilder) AddURLButton(label, url string) *A2UIBuilder {
 	params, _ := json.Marshal(map[string]string{
 		"display_text": label,

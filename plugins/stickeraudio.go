@@ -127,14 +127,14 @@ func RegisterStickerAudio(r *Registry) {
 			}
 
 			ext := videoInputExt(videoMsg.GetMimetype())
-			opusBytes, seconds, err := convertMediaToOpus(ctx, data, ext, maxStickerAudioVideoSeconds)
+			opusBytes, targetDur, seconds, err := convertMediaToOpus(ctx, data, ext, maxStickerAudioVideoSeconds)
 			if err != nil {
 				logfmt.Warn("stickeraudio: convert audio gagal (%v)\n", err)
 				return store.ReplyText(ctx, mctx, "Gagal convert audio")
 			}
 			// Stiker animasi berasal dari video yang sama — tidak ada lagi
 			// bergantung pada file lokal menu.jpg di bot.
-			webpBytes, err := convertVideoToAnimatedStickerWebp(ctx, data, ext, float64(seconds), cropMode)
+			webpBytes, err := convertVideoToAnimatedStickerWebp(ctx, data, ext, targetDur, cropMode)
 			if err != nil {
 				logfmt.Warn("stickeraudio: webp gagal (%v)\n", err)
 				return store.ReplyText(ctx, mctx, "Gagal convert sticker")
@@ -344,6 +344,10 @@ func convertVideoToAnimatedStickerWebp(ctx context.Context, input []byte, ext st
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("ffmpeg: %v (%s)", err, stderr.String())
 	}
+	// Durasi WebP tepat sama dengan target by construction: filter fps=10
+	// memberi tiap frame 100ms, dan target kelipatan 0.1 detik, jadi jumlah
+	// frame = target*10. (ffprobe tidak bisa membaca durasi WebP, jadi tidak
+	// ada probe verifikasi di sini seperti pada Opus.)
 	return os.ReadFile(outPath)
 }
 
@@ -358,35 +362,73 @@ func probeAudioDuration(path string) (float64, error) {
 	return strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
 }
 
+// stickerAudioTargetDuration membulatkan durasi ke kelipatan 0.1 detik —
+// grid frame WebP 10fps — supaya durasi audio Opus dan animasi WebP sama
+// persis. Sebelumnya WebP dipotong ke pembulatan detik (mis. audio 3.4 dtk
+// -> WebP 3.0 dtk), selisih sampai 0.5 dtk per putaran menumpuk tiap loop
+// dan audio makin ketinggalan. Dibatasi 0.1..10 detik.
+func stickerAudioTargetDuration(srcDur float64) float64 {
+	if srcDur <= 0 || math.IsNaN(srcDur) || math.IsInf(srcDur, 0) {
+		return 1
+	}
+	t := math.Round(srcDur*10) / 10
+	if t < 0.1 {
+		t = 0.1
+	}
+	if t > maxStickerAudioVideoSeconds {
+		t = maxStickerAudioVideoSeconds
+	}
+	return t
+}
+
 // convertMediaToOpus mengekstrak audio dari video lalu meng-encode ke
-// Ogg/Opus. limit > 0 memotong hasil ke <limit> detik. Mengembalikan durasi
-// hasil encode (dibulatkan, min 1 detik) untuk field Seconds AudioMessage.
-func convertMediaToOpus(ctx context.Context, input []byte, ext string, limit float64) ([]byte, uint32, error) {
+// Ogg/Opus dengan durasi yang SAMA PERSIS dengan animasi WebP: satu target
+// durasi (kelipatan 0.1 detik, grid frame 10fps) dipakai untuk memotong
+// (-t) DAN mengisi (apad) audio, lalu target yang sama dipakai WebP.
+// Mengembalikan bytes Opus, durasi target (float, untuk WebP), dan Seconds
+// (uint32 pembulatan, untuk metadata AudioMessage).
+func convertMediaToOpus(ctx context.Context, input []byte, ext string, limit float64) ([]byte, float64, uint32, error) {
 	baseTmp, err := store.BotTempDir()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	tmpDir, err := os.MkdirTemp(baseTmp, "saudio-*")
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	defer os.RemoveAll(tmpDir)
 
 	inPath := filepath.Join(tmpDir, "in"+ext)
 	outPath := filepath.Join(tmpDir, "out.ogg")
 	if err := os.WriteFile(inPath, input, 0644); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 
-	baseArgs := []string{"-y", "-i", inPath, "-map_metadata", "-1"}
-	if limit > 0 {
-		baseArgs = append(baseArgs, "-t", fmt.Sprintf("%g", limit))
+	// Satu target durasi untuk audio DAN video: probe durasi video sumber,
+	// bulatkan ke grid 0.1 detik. Kalau probe gagal, pakai limit sebagai
+	// target (dibatasi maks 10 detik).
+	target := limit
+	if target <= 0 || target > maxStickerAudioVideoSeconds {
+		target = maxStickerAudioVideoSeconds
 	}
+	if srcDur, perr := probeAudioDuration(inPath); perr == nil {
+		target = stickerAudioTargetDuration(srcDur)
+	} else {
+		logfmt.Warn("stickeraudio: probe durasi video gagal (%v), pakai target %.1f detik\n", perr, target)
+	}
+	if limit > 0 && target > limit {
+		target = limit
+	}
+	targetStr := fmt.Sprintf("%g", target)
+
+	baseArgs := []string{"-y", "-i", inPath, "-map_metadata", "-1", "-t", targetStr}
 	// Ogg/Opus mengikuti preset plugin saudio Zapo: timestamp mulai dari nol,
 	// mono 48k, VBR. Beberapa versi player WhatsApp menolak stream Opus yang
 	// punya PTS negatif/awal bukan nol, jadi ini sengaja disamakan.
+	// apad=whole_dur mengisi audio yang lebih pendek dari target dengan
+	// hening supaya durasi hasil encode tepat sama dengan target.
 	baseArgs = append(baseArgs,
-		"-af", "aresample=48000:async=1:first_pts=0",
+		"-af", "aresample=48000:async=1:first_pts=0,apad=whole_dur="+targetStr,
 		"-c:a", "libopus", "-b:a", "48k", "-vbr", "on",
 		"-compression_level", "10", "-ar", "48000", "-ac", "1",
 		"-application", "audio", "-avoid_negative_ts", "make_zero",
@@ -394,7 +436,7 @@ func convertMediaToOpus(ctx context.Context, input []byte, ext string, limit flo
 
 	release, acqErr := heavy.AcquireTranscode(ctx)
 	if acqErr != nil {
-		return nil, 0, acqErr
+		return nil, 0, 0, acqErr
 	}
 	defer release()
 
@@ -419,27 +461,26 @@ func convertMediaToOpus(ctx context.Context, input []byte, ext string, limit flo
 		}
 	}
 	if lastErr != nil {
-		return nil, 0, lastErr
+		return nil, 0, 0, lastErr
 	}
 
 	opus, err := os.ReadFile(outPath)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
-	dur, derr := probeAudioDuration(outPath)
-	seconds := uint32(math.Round(dur))
-	if derr != nil || seconds < 1 {
-		if limit > 0 {
-			seconds = uint32(limit)
-		} else {
-			seconds = 1
+	// Verifikasi: durasi Opus hasil encode harus sama dengan target
+	// (toleransi setengah frame WebP = 0.05 detik). Kalau meleset, tetap
+	// lanjut dengan target — WebP memakai target — tapi catat di log.
+	if dur, derr := probeAudioDuration(outPath); derr == nil {
+		if math.Abs(dur-target) > 0.05 {
+			logfmt.Warn("stickeraudio: durasi opus %.2f != target %.2f\n", dur, target)
 		}
+	} else {
+		logfmt.Warn("stickeraudio: probe durasi opus gagal (%v)\n", derr)
 	}
-	if limit > 0 && float64(seconds) > limit {
-		seconds = uint32(limit)
+	seconds := uint32(math.Round(target))
+	if seconds < 1 {
+		seconds = 1
 	}
-	if derr != nil {
-		logfmt.Warn("stickeraudio: probe durasi opus gagal (%v), pakai %d detik\n", derr, seconds)
-	}
-	return opus, seconds, nil
+	return opus, target, seconds, nil
 }

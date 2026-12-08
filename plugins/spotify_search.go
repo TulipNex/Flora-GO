@@ -157,7 +157,13 @@ func handleSpotifySearch(ctx context.Context, mctx *store.MessageContext, query 
 		for _, alt := range pendingAltSenders(mctx) {
 			spPendingSet(mctx.Chat.String(), alt, tracks, query)
 		}
-		_ = store.ReplyText(bg, mctx, formatSpotifySearchList(query, tracks))
+		// Hasil dikirim sebagai carousel album art; gagal (mis. cover
+		// tidak bisa diunduh) = fallback ke daftar teks lama. Pilihan
+		// angka 1-5 tetap jalan karena pending sudah disimpan.
+		if err := sendSpotifyCarousel(bg, mctx, query, tracks); err != nil {
+			logfmt.Warn("spotify: carousel gagal (%v), fallback daftar teks.\n", err)
+			_ = store.ReplyText(bg, mctx, formatSpotifySearchList(query, tracks))
+		}
 	}()
 	return nil
 }

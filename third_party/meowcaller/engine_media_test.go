@@ -74,8 +74,8 @@ func TestVideoSenderStartsAtIDRAndUsesWhatsappHeaders(t *testing.T) {
 		0, 0, 0, 1, 0x65, 1, 2, 3,
 	}
 	packets := sender.protectAccessUnit(idr, 50*time.Millisecond)
-	if len(packets) != 2 {
-		t.Fatalf("IDR produced %d packets, want STAP-A(SPS,PPS) + single IDR", len(packets))
+	if len(packets) != 1 {
+		t.Fatalf("IDR produced %d packets, want one packed access-unit packet", len(packets))
 	}
 	receiver, err := NewMediaPipeline(callKey, "222222222222222:0@lid", "111111111111111:0@lid", 0x55667788, FrameSamples)
 	if err != nil {
@@ -109,63 +109,6 @@ func TestVideoSenderStartsAtIDRAndUsesWhatsappHeaders(t *testing.T) {
 	}
 	if !bytes.Equal(reconstructed, idr) {
 		t.Fatalf("reconstructed access unit = %x, want %x", reconstructed, idr)
-	}
-}
-
-func TestVideoSenderPacketizesPerNALUnit(t *testing.T) {
-	callKey := iota32()
-	pipe, err := NewMediaPipeline(callKey, "111111111111111:0@lid", "222222222222222:0@lid", 0x55667788, FrameSamples)
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	sender := &videoSender{
-		pipe:   pipe,
-		stream: rtp.NewVideoRtpStream(0x55667788, 4500),
-		active: true,
-	}
-	sps := append([]byte{0x67, 0x42, 0x00, 0x1f}, make([]byte, 4)...)
-	pps := []byte{0x68, 0xce, 0x3c, 0x80}
-	idr := append([]byte{0x65}, make([]byte, 2400)...)
-	for i := 1; i < len(idr); i++ {
-		idr[i] = byte(i)
-	}
-	au := append(append(append(append([]byte{}, 0, 0, 0, 1), sps...), 0, 0, 0, 1), pps...)
-	au = append(append(au, 0, 0, 0, 1), idr...)
-
-	packets := sender.protectAccessUnit(au, 50*time.Millisecond)
-	if len(packets) < 4 {
-		t.Fatalf("large IDR produced %d packets, want STAP-A + FU-A run", len(packets))
-	}
-	receiver, err := NewMediaPipeline(callKey, "222222222222222:0@lid", "111111111111111:0@lid", 0x55667788, FrameSamples)
-	if err != nil {
-		t.Fatalf("receiver pipe: %v", err)
-	}
-	var depack rtp.H264Depacketizer
-	var reconstructed []byte
-	for i, packet := range packets {
-		header, ok := rtp.ParseRtpHeader(packet)
-		if !ok {
-			t.Fatalf("packet %d has no RTP header", i)
-		}
-		if header.Marker != (i == len(packets)-1) {
-			t.Fatalf("packet %d marker = %v, want only the last packet marked", i, header.Marker)
-		}
-		_, payload, ok := receiver.UnprotectAudio(packet)
-		if !ok {
-			t.Fatalf("packet %d did not unprotect", i)
-		}
-		for _, nalu := range depack.Depacketize(payload) {
-			reconstructed = append(reconstructed, 0, 0, 0, 1)
-			reconstructed = append(reconstructed, nalu...)
-		}
-	}
-	var want []byte
-	for _, nalu := range rtp.SplitAnnexB(au) {
-		want = append(want, 0, 0, 0, 1)
-		want = append(want, nalu...)
-	}
-	if !bytes.Equal(reconstructed, want) {
-		t.Fatalf("reconstructed access unit = %d bytes, want %d", len(reconstructed), len(want))
 	}
 }
 
@@ -278,5 +221,164 @@ func TestMediaSrtcpReceiverRekeysForAnsweringDevice(t *testing.T) {
 	}
 	if _, _, ok := receiver.unprotect(ssrc, packet); !ok {
 		t.Fatal("rekeyed SRTCP receiver rejected answering-device report")
+	}
+}
+
+func TestPeerKeyframeRequestAsksForIDRWithoutGatingDeltas(t *testing.T) {
+	pipe, err := NewMediaPipeline(iota32(), "111111111111111:0@lid", "222222222222222:0@lid", 0x55667788, FrameSamples)
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	asked := 0
+	sender := &videoSender{
+		pipe: pipe, stream: rtp.NewVideoRtpStream(0x55667788, 4500),
+		active: true, keyframeRequired: true, requestIDR: func() { asked++ },
+	}
+	idr := []byte{0, 0, 0, 1, 0x65, 1, 2, 3}
+	delta := []byte{0, 0, 0, 1, 0x41, 1, 2, 3}
+	if packets := sender.protectAccessUnit(idr, 50*time.Millisecond); len(packets) == 0 {
+		t.Fatal("first IDR was not sent")
+	}
+
+	sender.peerRequestedKeyframe()
+	if asked != 1 {
+		t.Fatalf("source asked for %d IDRs, want 1", asked)
+	}
+	if packets := sender.protectAccessUnit(delta, 50*time.Millisecond); len(packets) == 0 {
+		t.Fatal("a peer PLI held back the delta that follows it")
+	}
+}
+
+type fakeVideoChannel struct {
+	buffered uint64
+	sent     int
+}
+
+func (c *fakeVideoChannel) Send(packet []byte) (int, error) {
+	c.sent++
+	return len(packet), nil
+}
+
+func (c *fakeVideoChannel) BufferedAmount() uint64 { return c.buffered }
+
+func TestVideoSenderDropsWholeAccessUnitsWhileTheRelayIsCongested(t *testing.T) {
+	pipe, err := NewMediaPipeline(iota32(), "111111111111111:0@lid", "222222222222222:0@lid", 0x55667788, FrameSamples)
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	ch := &fakeVideoChannel{}
+	asked := 0
+	sender := &videoSender{
+		pipe: pipe, stream: rtp.NewVideoRtpStream(0x55667788, 4500), ch: ch,
+		active: true, keyframeRequired: true, requestIDR: func() { asked++ },
+	}
+	idr := []byte{0, 0, 0, 1, 0x65, 1, 2, 3}
+	delta := []byte{0, 0, 0, 1, 0x41, 1, 2, 3}
+	sender.send(idr, 50*time.Millisecond)
+	sender.send(delta, 50*time.Millisecond)
+	if ch.sent != 2 || asked != 0 {
+		t.Fatalf("uncongested: sent %d packets, asked %d IDRs; want 2 and 0", ch.sent, asked)
+	}
+
+	ch.buffered = videoCongestionBufferedBytes + 1
+	sender.send(delta, 50*time.Millisecond)
+	sender.send(delta, 50*time.Millisecond)
+	if ch.sent != 2 {
+		t.Fatalf("congested channel was handed %d more packets", ch.sent-2)
+	}
+	if asked != 1 {
+		t.Fatalf("congestion asked for %d IDRs, want 1", asked)
+	}
+	sender.send(idr, 50*time.Millisecond)
+	if ch.sent != 2 || asked != 2 {
+		t.Fatalf("an IDR dropped to congestion: sent %d, asked %d; want 2 and 2", ch.sent, asked)
+	}
+
+	ch.buffered = 0
+	sender.send(delta, 50*time.Millisecond)
+	if ch.sent != 2 {
+		t.Fatal("a delta went out after a congestion drop, before an IDR")
+	}
+	sender.send(idr, 50*time.Millisecond)
+	sender.send(delta, 50*time.Millisecond)
+	if ch.sent != 4 {
+		t.Fatalf("after the recovery IDR sent %d packets, want 4", ch.sent)
+	}
+}
+
+func TestVideoSenderWaitsForAnIDRAfterARelayReconnect(t *testing.T) {
+	pipe, err := NewMediaPipeline(iota32(), "111111111111111:0@lid", "222222222222222:0@lid", 0x55667788, FrameSamples)
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	asked := 0
+	sender := &videoSender{
+		pipe: pipe, stream: rtp.NewVideoRtpStream(0x55667788, 4500),
+		active: true, requestIDR: func() { asked++ },
+	}
+	delta := []byte{0, 0, 0, 1, 0x41, 1, 2, 3}
+	sender.relayReconnected()
+	if asked != 1 {
+		t.Fatalf("source asked for %d IDRs after a reconnect, want 1", asked)
+	}
+	if packets := sender.protectAccessUnit(delta, 50*time.Millisecond); len(packets) != 0 {
+		t.Fatal("a delta went to the new relay before an IDR")
+	}
+}
+
+func TestVideoSenderPacketizesPerNALUnit(t *testing.T) {
+	callKey := iota32()
+	pipe, err := NewMediaPipeline(callKey, "111111111111111:0@lid", "222222222222222:0@lid", 0x55667788, FrameSamples)
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	sender := &videoSender{
+		pipe:   pipe,
+		stream: rtp.NewVideoRtpStream(0x55667788, 4500),
+		active: true,
+	}
+	sps := append([]byte{0x67, 0x42, 0x00, 0x1f}, make([]byte, 4)...)
+	pps := []byte{0x68, 0xce, 0x3c, 0x80}
+	idr := append([]byte{0x65}, make([]byte, 2400)...)
+	for i := 1; i < len(idr); i++ {
+		idr[i] = byte(i)
+	}
+	au := append(append(append(append([]byte{}, 0, 0, 0, 1), sps...), 0, 0, 0, 1), pps...)
+	au = append(append(au, 0, 0, 0, 1), idr...)
+
+	packets := sender.protectAccessUnit(au, 50*time.Millisecond)
+	if len(packets) < 4 {
+		t.Fatalf("large IDR produced %d packets, want STAP-A + FU-A run", len(packets))
+	}
+	receiver, err := NewMediaPipeline(callKey, "222222222222222:0@lid", "111111111111111:0@lid", 0x55667788, FrameSamples)
+	if err != nil {
+		t.Fatalf("receiver pipe: %v", err)
+	}
+	var depack rtp.H264Depacketizer
+	var reconstructed []byte
+	for i, packet := range packets {
+		header, ok := rtp.ParseRtpHeader(packet)
+		if !ok {
+			t.Fatalf("packet %d has no RTP header", i)
+		}
+		if header.Marker != (i == len(packets)-1) {
+			t.Fatalf("packet %d marker = %v, want only the last packet marked", i, header.Marker)
+		}
+		_, payload, ok := receiver.UnprotectAudio(packet)
+		if !ok {
+			t.Fatalf("packet %d did not unprotect", i)
+		}
+		for _, nalu := range depack.Depacketize(payload) {
+			reconstructed = append(reconstructed, 0, 0, 0, 1)
+			reconstructed = append(reconstructed, nalu...)
+		}
+	}
+	var want []byte
+	for _, nalu := range rtp.SplitAnnexB(au) {
+		want = append(want, 0, 0, 0, 1)
+		want = append(want, nalu...)
+	}
+	if !bytes.Equal(reconstructed, want) {
+		t.Fatalf("reconstructed access unit = %d bytes, want %d", len(reconstructed), len(want))
 	}
 }

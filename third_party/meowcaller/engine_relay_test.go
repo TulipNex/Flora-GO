@@ -78,7 +78,8 @@ func TestRelayTokenIDPrecedence(t *testing.T) {
 			attrs["xtoken_id"] = tc.xtokenID
 		}
 		n := waBinary.Node{Tag: "te2", Attrs: attrs}
-		got, fromX := relayTokenID(&n)
+		got := relayTokenID(&n)
+		fromX := relayTokenFromXToken(&n)
 		if got != tc.want || fromX != tc.fromX {
 			t.Fatalf("token_id=%q xtoken_id=%q -> (%d,%v), want (%d,%v)",
 				tc.tokenID, tc.xtokenID, got, fromX, tc.want, tc.fromX)
