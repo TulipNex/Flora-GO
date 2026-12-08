@@ -46,16 +46,28 @@ jobs:
       - name: Build
         run: go build -ldflags "-X wabot-go/internal/config.BotVersion=${{ steps.version.outputs.version }}" -o wabot-go-linux .
 
+      # Paket siap-upload ke panel Pterodactyl: binary + run.sh (startup
+      # command) + .env.example + VERSION + README. VERSION diisi versi
+      # rilis ini supaya build fallback dari source ikut benar.
+      - name: Package Pterodactyl zip
+        run: |
+          echo -n "${{ steps.version.outputs.version }}" > VERSION
+          zip -r "florian-${{ steps.version.outputs.version }}-linux-amd64.zip" wabot-go-linux run.sh .env.example VERSION README.md
+
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
-          name: wabot-go-linux
-          path: wabot-go-linux
+          name: florian-linux-amd64
+          path: |
+            wabot-go-linux
+            florian-${{ steps.version.outputs.version }}-linux-amd64.zip
           retention-days: 30
 
-      # Kalau push tag v*, binary ditempel ke GitHub Release tag itu.
+      # Kalau push tag v*, binary + zip ditempel ke GitHub Release tag itu.
       - name: Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: wabot-go-linux
+          files: |
+            wabot-go-linux
+            florian-${{ steps.version.outputs.version }}-linux-amd64.zip
