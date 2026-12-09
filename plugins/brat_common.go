@@ -88,7 +88,7 @@ func bratGenerate(ctx context.Context, mctx *store.MessageContext, text string, 
 		return err
 	}
 
-	webp, err := convertToStickerWebp(ctx, media, v.isVideo)
+	webp, err := convertToStickerWebp(ctx, media, v.isVideo, stickerAudioCropFit)
 	if err != nil {
 		return fmt.Errorf("gagal convert ke stiker: %v", err)
 	}

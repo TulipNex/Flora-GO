@@ -30,9 +30,13 @@ func RegisterSticker(r *Registry) {
 	r.Register(Command{
 		Name:        "sticker",
 		Aliases:     []string{"s"},
-		Description: "Ubah gambar/video (kirim langsung atau reply) jadi stiker",
+		Description: "Ubah gambar/video (kirim langsung atau reply) jadi stiker (flag: crop|up|bottom|left|right)",
 		Category:    CategoryMedia,
 		Handler: func(ctx context.Context, mctx *store.MessageContext) error {
+			// Flag crop dibaca dari argumen pertama — sama seperti .stickeraudio:
+			// crop = tengah, up = atas, bottom = bawah, left = kiri, right =
+			// kanan; tanpa flag / tak dikenal = fit (seluruh frame, pad transparan).
+			cropMode := parseStickerAudioCrop(mctx.Args)
 			img, vid, err := extractStickerMedia(mctx)
 			if err != nil {
 				return store.ReplyText(ctx, mctx, err.Error())
@@ -51,7 +55,7 @@ func RegisterSticker(r *Registry) {
 				return store.ReplyText(ctx, mctx, "Gagal mengunduh media, coba lagi sebentar.")
 			}
 
-			webpBytes, err := convertToStickerWebp(ctx, mediaBytes, isVideo)
+			webpBytes, err := convertToStickerWebp(ctx, mediaBytes, isVideo, cropMode)
 			if err != nil {
 				logfmt.Warn("sticker: convert gagal (%v)\n", err)
 				return store.ReplyText(ctx, mctx, "Gagal convert ke stiker, coba file lain.")
@@ -110,7 +114,7 @@ func BuildAndSendSticker(ctx context.Context, mctx *store.MessageContext, packna
 		return fmt.Errorf("gagal download media, coba lagi sebentar")
 	}
 
-	webpBytes, err := convertToStickerWebp(ctx, mediaBytes, isVideo)
+	webpBytes, err := convertToStickerWebp(ctx, mediaBytes, isVideo, stickerAudioCropFit)
 	if err != nil {
 		logfmt.Warn("sticker(tool): convert gagal (%v)\n", err)
 		return fmt.Errorf("gagal convert ke stiker, coba file lain")
@@ -167,7 +171,7 @@ func sendStickerWebp(ctx context.Context, mctx *store.MessageContext, webp []byt
 			Height:        proto.Uint32(512),
 		},
 	}
-	resp, err := store.SendMessage(ctx, mctx,  msg)
+	resp, err := store.SendMessage(ctx, mctx, msg)
 	if err != nil {
 		return fmt.Errorf("kirim: %w", err)
 	}
@@ -215,13 +219,43 @@ func extractStickerMedia(mctx *store.MessageContext) (*waE2E.ImageMessage, *waE2
 		}
 	}
 
-	return nil, nil, fmt.Errorf("reply atau kirim gambar/video dengan caption .sticker")
+	return nil, nil, fmt.Errorf("reply atau kirim gambar/video dengan caption .sticker [crop|up|bottom|left|right]")
+}
+
+// stickerCropScaleFilter merakit filter scale/crop ffmpeg (TANPA prefix fps)
+// untuk memaskan frame non-1:1 ke kanvas stiker persegi 512x512. Mode yang
+// sama dipakai .stickeraudio (lihat stickerAudioVideoFilter di
+// stickeraudio.go — fungsi itu tinggal menambah "fps=fps=10," di depan hasil
+// fungsi ini). Ekspresi min() butuh koma yang di-escape (\) karena koma
+// adalah pemisah filter di filtergraph ffmpeg.
+//
+//   - fit (default): scale-down + pad transparan, seluruh frame terlihat.
+//   - crop (tengah) / up / bottom / left / right: potong dulu ke kotak 1:1
+//     pada posisi itu, baru scale ke 512x512 — tanpa area transparan.
+func stickerCropScaleFilter(mode stickerAudioCropMode) string {
+	const square = `min(iw\,ih)`
+	switch mode {
+	case stickerAudioCropCenter:
+		return fmt.Sprintf("crop=%s:%s,scale=512:512,format=rgba", square, square)
+	case stickerAudioCropTop:
+		return fmt.Sprintf("crop=%s:%s:(iw-ow)/2:0,scale=512:512,format=rgba", square, square)
+	case stickerAudioCropBottom:
+		return fmt.Sprintf("crop=%s:%s:(iw-ow)/2:ih-oh,scale=512:512,format=rgba", square, square)
+	case stickerAudioCropLeft:
+		return fmt.Sprintf("crop=%s:%s:0:(ih-oh)/2,scale=512:512,format=rgba", square, square)
+	case stickerAudioCropRight:
+		return fmt.Sprintf("crop=%s:%s:iw-ow:(ih-oh)/2,scale=512:512,format=rgba", square, square)
+	default:
+		return "scale=512:512:force_original_aspect_ratio=decrease," +
+			"pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba"
+	}
 }
 
 // convertToStickerWebp memanggil ffmpeg untuk convert gambar/video jadi stiker webp 512x512
 // dengan background transparan. Untuk video/gif, animasi dibatasi 6 detik pertama & 10fps
-// supaya ukuran file stiker tetap wajar.
-func convertToStickerWebp(ctx context.Context, input []byte, isVideo bool) ([]byte, error) {
+// supaya ukuran file stiker tetap wajar. cropMode mengatur cara frame non-1:1
+// dipaskan ke kanvas persegi (lihat stickerCropScaleFilter).
+func convertToStickerWebp(ctx context.Context, input []byte, isVideo bool, cropMode stickerAudioCropMode) ([]byte, error) {
 	baseTmp, err := store.BotTempDir()
 	if err != nil {
 		return nil, err
@@ -243,21 +277,23 @@ func convertToStickerWebp(ctx context.Context, input []byte, isVideo bool) ([]by
 		return nil, err
 	}
 
-	// Scale ke maksimum 512x512 sambil pertahankan rasio aspek asli
-	// ("decrease" memastikan gambar diperkecil kalau lebih besar dari 512
-	// di salah satu sisi, tapi dibiarkan apa adanya kalau sudah lebih kecil),
-	// LALU di-pad ke canvas persis 512x512 dengan warna transparan
-	// (0x00000000), konten diposisikan di tengah.
+	// Filter scale/crop per cropMode (lihat stickerCropScaleFilter). Mode fit
+	// mempertahankan perilaku lama: scale ke maksimum 512x512 sambil
+	// pertahankan rasio aspek asli ("decrease" memastikan gambar diperkecil
+	// kalau lebih besar dari 512 di salah satu sisi, tapi dibiarkan apa
+	// adanya kalau sudah lebih kecil), LALU di-pad ke canvas persis 512x512
+	// dengan warna transparan (0x00000000), konten diposisikan di tengah.
 	//
-	// Padding ini WAJIB: klien WhatsApp (terutama Android) mengasumsikan
-	// canvas sticker persis 512x512. Kalau canvas hasil convert non-persegi
-	// (mis. 512x300 tanpa pad), klien akan menyesuaikan/stretch konten itu
-	// ke area render sticker yang persegi — hasilnya konten yang aslinya
-	// portrait/landscape terlihat gepeng/dipaksa jadi rasio 1:1. Dengan pad
-	// transparan, canvas selalu 512x512 tapi area kosong di luar konten
-	// asli tetap transparan sehingga wallpaper chat tetap terlihat tembus.
-	scaleFilter := "scale=512:512:force_original_aspect_ratio=decrease," +
-		"pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba"
+	// Padding ini WAJIB untuk mode fit: klien WhatsApp (terutama Android)
+	// mengasumsikan canvas sticker persis 512x512. Kalau canvas hasil
+	// convert non-persegi (mis. 512x300 tanpa pad), klien akan
+	// menyesuaikan/stretch konten itu ke area render sticker yang persegi —
+	// hasilnya konten yang aslinya portrait/landscape terlihat gepeng/dipaksa
+	// jadi rasio 1:1. Dengan pad transparan, canvas selalu 512x512 tapi area
+	// kosong di luar konten asli tetap transparan sehingga wallpaper chat
+	// tetap terlihat tembus. Mode crop tidak butuh pad (sudah persegi 1:1
+	// sebelum di-scale).
+	scaleFilter := stickerCropScaleFilter(cropMode)
 
 	var cmd *exec.Cmd
 	if isVideo {
