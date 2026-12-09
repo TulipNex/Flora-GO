@@ -80,7 +80,7 @@ func tryPrivateReply(ctx context.Context, mctx *MessageContext, text string) (bo
 // (false, "", nil) untuk semua kondisi yang bukan "pesan ini memang harus
 // privat" — termasuk pesan protokol/aksi (revoke, member label, chat theme)
 // yang fungsinya butuh terkirim publik.
-var PrivateSendHook func(ctx context.Context, mctx *MessageContext, msg *waE2E.Message) (handled bool, msgID types.MessageID, err error)
+var PrivateSendHook func(ctx context.Context, mctx *MessageContext, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (handled bool, msgID types.MessageID, err error)
 
 // SendMessage mengirim pesan (tipe apa pun) ke chat tempat command dijalankan.
 // Bila PrivateSendHook menangani (mode hide + grup + owner), pesan dikirim
@@ -91,7 +91,7 @@ var PrivateSendHook func(ctx context.Context, mctx *MessageContext, msg *waE2E.M
 // call, tagall/hidetag) yang harus terkirim publik supaya fungsinya jalan.
 func SendMessage(ctx context.Context, mctx *MessageContext, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	if PrivateSendHook != nil {
-		if handled, id, err := PrivateSendHook(ctx, mctx, msg); handled {
+		if handled, id, err := PrivateSendHook(ctx, mctx, msg, extra...); handled {
 			return whatsmeow.SendResponse{ID: id}, err
 		}
 	}

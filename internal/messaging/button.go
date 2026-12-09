@@ -331,7 +331,7 @@ func NativeFlow(t NFText, buttons ...NFButton) *waE2E.Message {
 // text juga jadi label pelacak pesan bot.
 func SendNativeFlow(ctx context.Context, mctx *store.MessageContext, t NFText, msgType, text string, buttons ...NFButton) error {
 	msg := NativeFlow(t, buttons...)
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg,
+	resp, err := store.SendMessage(ctx, mctx, msg,
 		whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
 	if err != nil {
 		return fmt.Errorf("gagal kirim bubble tombol: %w", err)
