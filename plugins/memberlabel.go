@@ -23,8 +23,9 @@ func init() {
 //
 //   - `.setlabel <teks>`: pasang tag custom Florian di grup ini (maks 30
 //     karakter, teks polos). Tanpa argumen = hapus tag.
-//   - `.adminbadge`: tampilkan badge Admin Florian di grup ini, persis
-//     payload di screenshot (label "" + showAdminBadge true). Bot harus
+//   - `.adminbadge` (alias `.badge`, `.ab`): tampilkan badge Admin Florian
+//     di grup ini. Tanpa argumen = cuma badge (label ""). Dengan argumen
+//     (mis. `.adminbadge Florian`) = tag "Florian" + badge Admin. Bot harus
 //     jadi admin grup supaya badge-nya muncul.
 //
 // MemberLabel di proto HyperMeow yang ter-vendor cuma punya label +
@@ -43,8 +44,8 @@ func RegisterMemberLabel(r *Registry) {
 	})
 	r.Register(Command{
 		Name:        "adminbadge",
-		Aliases:     []string{"badge"},
-		Description: "Tampilkan badge Admin Florian di grup ini (.adminbadge)",
+		Aliases:     []string{"badge", "ab"},
+		Description: "Tampilkan badge Admin Florian di grup ini (.adminbadge [teks], dengan teks = tag + badge)",
 		Category:    CategoryOwner,
 		Handler:     handleAdminBadge,
 	})
@@ -108,8 +109,17 @@ func handleAdminBadge(ctx context.Context, mctx *store.MessageContext) error {
 	if msg := requireMemberLabelGate(mctx); msg != "" {
 		return store.ReplyText(ctx, mctx, msg)
 	}
-	if err := sendMemberLabel(ctx, mctx, "", true); err != nil {
+	// Tanpa argumen: cuma badge Admin (label ""). Dengan argumen
+	// (mis. `.adminbadge Florian`): tag "Florian" + badge Admin.
+	label := strings.TrimSpace(mctx.RawArgs)
+	if utf8.RuneCountInString(label) > memberLabelMaxLen {
+		return store.ReplyText(ctx, mctx, fmt.Sprintf("Tag maksimal %d karakter.", memberLabelMaxLen))
+	}
+	if err := sendMemberLabel(ctx, mctx, label, true); err != nil {
 		return store.ReplyText(ctx, mctx, Fail("Gagal menampilkan badge Admin", err))
 	}
-	return store.ReplyText(ctx, mctx, "Badge Admin Florian ditampilkan di grup ini. (Badge baru muncul kalau Florian memang admin grup.)")
+	if label == "" {
+		return store.ReplyText(ctx, mctx, "Badge Admin Florian ditampilkan di grup ini. (Badge baru muncul kalau Florian memang admin grup.)")
+	}
+	return store.ReplyText(ctx, mctx, fmt.Sprintf("Florian di grup ini: tag %q + badge Admin. (Badge baru muncul kalau Florian memang admin grup.)", label))
 }
