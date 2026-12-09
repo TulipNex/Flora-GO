@@ -69,6 +69,35 @@ func tryPrivateReply(ctx context.Context, mctx *MessageContext, text string) (bo
 	return PrivateReplyHook(ctx, mctx, text)
 }
 
+// PrivateSendHook, bila di-set (oleh plugin SPR), dipanggil sebelum pengiriman
+// pesan TIPE APA PUN lewat SendMessage di bawah — teks, media (gambar/video/
+// audio/dokumen/stiker), maupun interaktif (carousel, A2UI, tombol, list).
+// Ini padanan message-level dari PrivateReplyHook (yang hanya menangani teks).
+// Bila hook mengembalikan handled=true, pengiriman normal dilewati dan ID
+// yang dikembalikan dipakai sebagai ID pesan. Hook HANYA mengirim; bookkeeping
+// (LogOutgoing/TrackBotMessageID/TrackBotMedia/dll) tetap tanggung jawab
+// pemanggil, memakai ID yang dikembalikan. Hook HARUS fail-open ke
+// (false, "", nil) untuk semua kondisi yang bukan "pesan ini memang harus
+// privat" — termasuk pesan protokol/aksi (revoke, member label, chat theme)
+// yang fungsinya butuh terkirim publik.
+var PrivateSendHook func(ctx context.Context, mctx *MessageContext, msg *waE2E.Message) (handled bool, msgID types.MessageID, err error)
+
+// SendMessage mengirim pesan (tipe apa pun) ke chat tempat command dijalankan.
+// Bila PrivateSendHook menangani (mode hide + grup + owner), pesan dikirim
+// privat via SPR — setara `.spr <id-grup> <nomor-owner> <pesan> -hide`, tanpa
+// decoy; bila tidak, dikirim normal lewat Client.SendMessage.
+// Pakai helper ini untuk BALASAN command (content: teks/media/interaktif).
+// JANGAN pakai untuk pesan protokol/aksi (revoke, member label, chat theme,
+// call, tagall/hidetag) yang harus terkirim publik supaya fungsinya jalan.
+func SendMessage(ctx context.Context, mctx *MessageContext, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	if PrivateSendHook != nil {
+		if handled, id, err := PrivateSendHook(ctx, mctx, msg); handled {
+			return whatsmeow.SendResponse{ID: id}, err
+		}
+	}
+	return mctx.Client.SendMessage(ctx, mctx.Chat, msg, extra...)
+}
+
 // ReplyText adalah helper supaya plugin tidak perlu menulis ulang boilerplate
 // SendMessage tiap kali membalas pesan teks biasa.
 func ReplyText(ctx context.Context, mctx *MessageContext, text string) error {

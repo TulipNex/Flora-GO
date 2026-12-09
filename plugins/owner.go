@@ -29,7 +29,7 @@ func RegisterOwner(r *Registry) {
 				"BEGIN:VCARD\nVERSION:3.0\nN:;%s;;;\nFN:%s\nTEL;type=CELL;type=VOICE;waid=%s:+%s\nEND:VCARD",
 				config.OwnerName, config.OwnerName, ownerNum, ownerNum,
 			)
-			_, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+			_, err := store.SendMessage(ctx, mctx,  &waE2E.Message{
 				ContactMessage: &waE2E.ContactMessage{
 					DisplayName: proto.String(config.OwnerName),
 					Vcard:       proto.String(vcard),

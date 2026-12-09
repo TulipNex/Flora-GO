@@ -706,7 +706,7 @@ func handleVideoCall(ctx context.Context, mctx *store.MessageContext) error {
 		}
 	}
 
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, textMessage("Memanggil video "+target+"..."))
+	resp, err := store.SendMessage(ctx, mctx,  textMessage("Memanggil video "+target+"..."))
 	if err != nil {
 		if audioSrc != nil {
 			_ = audioSrc.Close()

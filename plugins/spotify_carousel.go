@@ -77,7 +77,7 @@ func sendSpotifyCarousel(ctx context.Context, mctx *store.MessageContext, query 
 	if cards < 2 {
 		return fmt.Errorf("hanya %d kartu dengan cover yang berhasil dibuat", cards)
 	}
-	if _, err := carousel.Send(ctx, mctx.Client, mctx.Chat); err != nil {
+	if _, err := store.SendMessage(ctx, mctx, carousel.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()}); err != nil {
 		return err
 	}
 	store.LogOutgoing(mctx, "spotify-carousel", query)

@@ -381,7 +381,7 @@ func sendGetMedia(ctx context.Context, mctx *store.MessageContext, data []byte, 
 		}
 	}
 
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+	resp, err := store.SendMessage(ctx, mctx,  msg)
 	if err != nil {
 		return fmt.Errorf("gagal kirim %s: %v", logLabel, err)
 	}
@@ -399,7 +399,7 @@ func sendGetDocument(ctx context.Context, mctx *store.MessageContext, data []byt
 		return fmt.Errorf("gagal upload dokumen: %v", err)
 	}
 
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	resp, err := store.SendMessage(ctx, mctx,  &waE2E.Message{
 		DocumentMessage: &waE2E.DocumentMessage{
 			URL:           proto.String(uploaded.URL),
 			DirectPath:    proto.String(uploaded.DirectPath),
@@ -444,7 +444,7 @@ func sendGetDocumentPath(ctx context.Context, mctx *store.MessageContext, path, 
 		return fmt.Errorf("gagal upload dokumen: %v", err)
 	}
 
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	resp, err := store.SendMessage(ctx, mctx,  &waE2E.Message{
 		DocumentMessage: &waE2E.DocumentMessage{
 			URL:           proto.String(uploaded.URL),
 			DirectPath:    proto.String(uploaded.DirectPath),

@@ -193,7 +193,7 @@ func RegisterStickerAudio(r *Registry) {
 				},
 			}
 
-			if _, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg); err != nil {
+			if _, err := store.SendMessage(ctx, mctx,  msg); err != nil {
 				logfmt.Warn("stickeraudio: kirim gagal (%v)\n", err)
 				return store.ReplyText(ctx, mctx, "Gagal kirim audio sticker")
 			}

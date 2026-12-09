@@ -457,7 +457,7 @@ func userdbInfo(ctx context.Context, mctx *store.MessageContext, rest string) er
 		return store.ReplyText(ctx, mctx, caption)
 	}
 	im.Caption = proto.String(caption)
-	_, err = mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{ImageMessage: im})
+	_, err = store.SendMessage(ctx, mctx,  &waE2E.Message{ImageMessage: im})
 	if err != nil {
 		return store.ReplyText(ctx, mctx, caption)
 	}

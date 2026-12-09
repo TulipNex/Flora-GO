@@ -83,9 +83,9 @@ func sendDlBytesVideoAlbum(ctx context.Context, mctx *store.MessageContext, data
 	}
 	var resp whatsmeow.SendResponse
 	if msgID != "" {
-		resp, err = mctx.Client.SendMessage(ctx, mctx.Chat, msg, whatsmeow.SendRequestExtra{ID: msgID})
+		resp, err = store.SendMessage(ctx, mctx, msg, whatsmeow.SendRequestExtra{ID: msgID})
 	} else {
-		resp, err = mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+		resp, err = store.SendMessage(ctx, mctx, msg)
 	}
 	if err != nil {
 		return err
@@ -123,7 +123,7 @@ func sendDlBytesAudio(ctx context.Context, mctx *store.MessageContext, data []by
 			PTT:           proto.Bool(false),
 		},
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+	resp, err := store.SendMessage(ctx, mctx, msg)
 	if err != nil {
 		return err
 	}
@@ -155,9 +155,9 @@ func sendDlBytesImageAlbum(ctx context.Context, mctx *store.MessageContext, data
 	}
 	var resp whatsmeow.SendResponse
 	if msgID != "" {
-		resp, err = mctx.Client.SendMessage(ctx, mctx.Chat, msg, whatsmeow.SendRequestExtra{ID: msgID})
+		resp, err = store.SendMessage(ctx, mctx, msg, whatsmeow.SendRequestExtra{ID: msgID})
 	} else {
-		resp, err = mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+		resp, err = store.SendMessage(ctx, mctx, msg)
 	}
 	if err != nil {
 		return err

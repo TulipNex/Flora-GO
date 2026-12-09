@@ -188,7 +188,7 @@ func handleAbsenSetup(ctx context.Context, mctx *store.MessageContext) error {
 // (untuk pencocokan reply angka).
 func absenSendDashboard(ctx context.Context, mctx *store.MessageContext, chat string) (string, error) {
 	text := buildAbsensiDashboard(chat)
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	resp, err := store.SendMessage(ctx, mctx,  &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text)},
 	})
 	if err != nil {

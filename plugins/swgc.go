@@ -160,7 +160,7 @@ func swgcSend(ctx context.Context, mctx *store.MessageContext, text string, img 
 		GroupStatusMessageV2: &waE2E.FutureProofMessage{Message: inner},
 		MessageContextInfo:   &waE2E.MessageContextInfo{MessageSecret: secret},
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, outer)
+	resp, err := store.SendMessage(ctx, mctx,  outer)
 	if err != nil {
 		return err
 	}

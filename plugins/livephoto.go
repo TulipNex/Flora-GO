@@ -99,7 +99,7 @@ func handleLivePhoto(ctx context.Context, mctx *store.MessageContext) error {
 		im.Caption = proto.String(caption)
 	}
 	parentID := whatsmeow.GenerateMessageID()
-	if _, err := mctx.Client.SendMessage(ctx, mctx.Chat,
+	if _, err := store.SendMessage(ctx, mctx, 
 		&waE2E.Message{ImageMessage: im},
 		whatsmeow.SendRequestExtra{ID: parentID}); err != nil {
 		return store.ReplyText(ctx, mctx, fmt.Sprintf("Gagal mengirim foto: %v", err))
@@ -139,7 +139,7 @@ func handleLivePhoto(ctx context.Context, mctx *store.MessageContext) error {
 		VideoMessage:       vm,
 		MessageContextInfo: &waE2E.MessageContextInfo{MessageAssociation: assoc},
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+	resp, err := store.SendMessage(ctx, mctx,  msg)
 	if err != nil {
 		return store.ReplyText(ctx, mctx, fmt.Sprintf("Gagal mengirim video: %v", err))
 	}

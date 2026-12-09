@@ -34,6 +34,6 @@ func handleHyperlinkDemo(ctx context.Context, mctx *store.MessageContext) error 
 		msgbuilder.HyperlinkItem{Text: "Nixel", URL: "https://nixel.dev/"},
 		msgbuilder.HyperlinkItem{Text: "MessageBuilder V4.7", URL: "https://gist.github.com/ValdazGT"},
 	)
-	_, err := mctx.Client.SendMessage(ctx, mctx.Chat, b.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
+	_, err := store.SendMessage(ctx, mctx,  b.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
 	return err
 }

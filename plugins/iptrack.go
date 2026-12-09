@@ -492,7 +492,7 @@ func sendIPTrackResult(ctx context.Context, mctx *store.MessageContext, ip, host
 				Address:          proto.String(address),
 			},
 		}
-		if _, err := mctx.Client.SendMessage(ctx, mctx.Chat, locMsg); err == nil {
+		if _, err := store.SendMessage(ctx, mctx,  locMsg); err == nil {
 			store.LogOutgoing(mctx, "iptrack", "location "+ip)
 		}
 	}

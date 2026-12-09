@@ -69,7 +69,7 @@ func handleA2UIPlayground(ctx context.Context, mctx *store.MessageContext) error
 		}
 	}
 
-	_, err := mctx.Client.SendMessage(ctx, mctx.Chat, b.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
+	_, err := store.SendMessage(ctx, mctx,  b.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
 	if err != nil {
 		return store.ReplyText(ctx, mctx, fmt.Sprintf("Gagal kirim widget A2UI: %v", err))
 	}

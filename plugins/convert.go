@@ -979,7 +979,7 @@ func convertSendDocument(ctx context.Context, mctx *store.MessageContext, data [
 			Caption:       proto.String(caption),
 		},
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+	resp, err := store.SendMessage(ctx, mctx,  msg)
 	if err != nil {
 		return fmt.Errorf("gagal kirim dokumen: %v", err)
 	}
