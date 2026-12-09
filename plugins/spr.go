@@ -23,6 +23,10 @@ import (
 
 func init() {
 	registerPlugin(RegisterSPR)
+	// Mode "hide": balasan teks di grup dialihkan ke SPR privat, setara
+	// `.spr <id-grup> <nomor-owner> <balasan> -hide` (lihat
+	// sprPrivateReplyHook). Hook di-set sekali di sini.
+	store.PrivateReplyHook = sprPrivateReplyHook
 }
 
 // RegisterSPR mendaftarkan command ".spr" (Send Private Reply, owner-only).
@@ -499,6 +503,77 @@ func sprSendPrivate(ctx context.Context, client *whatsmeow.Client, info *types.G
 		return "", sendErr
 	}
 	return msgID, nil
+}
+
+// sprPrivateReplyHook mengalihkan balasan teks di grup ke jalur privat SPR
+// bila mode bot = "hide". Dipanggil store lewat PrivateReplyHook di awal
+// setiap helper teks (ReplyText/SendText/dll).
+//
+// Format kirim setara `.spr <id> <nomor> <pesan> -hide`:
+//   - id = grup tempat command dijalankan (mctx.Chat),
+//   - nomor = owner (pengirim command),
+//   - pesan = teks balasan bot,
+//   - -hide aktif, TANPA decoy (hasDecoy=false).
+//
+// Non-target yang me-retry ditolak hook (tanpa decoy), dan node enc membawa
+// decrypt-fail="hide" sehingga indikator gagal dekripsi disembunyikan.
+//
+// Syarat aktif: chat adalah grup, mode = "hide", pengirim = owner. Bila salah
+// satu tidak terpenuhi, kembalikan (false, nil) supaya balasan dikirim normal.
+// Bila syarat terpenuhi, balasan HANYA dikirim privat — tidak pernah fallback
+// ke kiriman publik, supaya isi privat tidak bocor ke grup. Kegagalan privat
+// dikembalikan sebagai error dengan handled=true, sehingga pemanggil tidak
+// mengirim apa-apa ke grup.
+func sprPrivateReplyHook(ctx context.Context, mctx *store.MessageContext, text string) (bool, error) {
+	if mctx == nil || mctx.Client == nil || !mctx.IsGroup() {
+		return false, nil
+	}
+	mode, err := store.GroupsFor(mctx.Client).GetBotMode(ctx)
+	if err != nil || mode != store.BotModeHide {
+		return false, nil
+	}
+	if !IsOwner(mctx) {
+		return false, nil
+	}
+	info, err := sprGroupInfo(ctx, mctx, mctx.Chat)
+	if err != nil {
+		return true, fmt.Errorf("balasan privat gagal: info grup tak tersedia: %v", err)
+	}
+	// Target = pengirim command (owner). Coba Sender, lalu SenderAlt.
+	var target types.JID
+	if c, ok := sprCanonicalJID(info, mctx.Sender); ok {
+		target = c
+	} else if mctx.RawEvt != nil {
+		if c, ok := sprCanonicalJID(info, mctx.RawEvt.Info.SenderAlt); ok {
+			target = c
+		}
+	}
+	if target.IsEmpty() {
+		return true, fmt.Errorf("balasan privat gagal: owner tak ditemukan di grup")
+	}
+	privMsg := &waE2E.Message{
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(text),
+		},
+	}
+	if mctx.RawEvt != nil && mctx.RawEvt.Info.ID != "" {
+		privMsg.ExtendedTextMessage.ContextInfo = &waE2E.ContextInfo{
+			StanzaID:      proto.String(mctx.RawEvt.Info.ID),
+			Participant:   proto.String(mctx.Sender.String()),
+			QuotedMessage: mctx.RawEvt.Message,
+		}
+	}
+	// Setara `.spr <id> <nomor> <pesan> -hide`: tanpa decoy, hide aktif.
+	msgID, err := sprSendPrivate(ctx, mctx.Client, info, mctx.Chat, []types.JID{target}, privMsg, nil, false, true, "all")
+	if err != nil {
+		return true, fmt.Errorf("balasan privat gagal: %v", err)
+	}
+	store.LogOutgoing(mctx, "spr-hide", text)
+	store.TrackBotMessageID(string(msgID), text)
+	if store.IsMainClient(mctx.Client) {
+		store.ArchiveOutgoingMessage(mctx.Chat.String(), string(msgID), privMsg)
+	}
+	return true, nil
 }
 
 // ---------------------------------------------------------------------------

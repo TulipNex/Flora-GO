@@ -36,7 +36,7 @@ func modeUsage(currentMode string) string {
 		Params: []string{
 			"public  : akses umum",
 			"private : khusus owner",
-			"hide    : self + balasan ke DM owner (grup bersih, tanpa bubble)",
+			"hide    : self + balasan privat di grup via SPR (hanya owner baca)",
 		},
 	})
 }
@@ -66,7 +66,7 @@ func handleMode(ctx context.Context, mctx *store.MessageContext) error {
 		return store.ReplyText(ctx, mctx, modeUsage(""))
 	}
 	if targetMode == store.BotModeHide {
-		return store.ReplyText(ctx, mctx, "Mode hide aktif. (self + balasan dikirim ke DM kamu, grup bersih tanpa bubble.)")
+		return store.ReplyText(ctx, mctx, "Mode hide aktif. (self + balasan privat di grup via SPR, hanya kamu yang bisa baca.)")
 	}
 	if targetMode == store.BotModeSelf {
 		return store.ReplyText(ctx, mctx, "Mode private aktif.")
