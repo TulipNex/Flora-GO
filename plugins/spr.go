@@ -473,12 +473,19 @@ func sprResetSenderKey(ctx context.Context, client *whatsmeow.Client, chat types
 // lagi. Sinkron; pemanggil boleh membungkus goroutine. Mengembalikan message
 // ID ("" bila gagal). Dipakai .spr dan hook balasan privat mode "hide",
 // supaya keduanya memakai jalur yang sama (bukan duplikasi).
-func sprSendPrivate(ctx context.Context, client *whatsmeow.Client, info *types.GroupInfo, chat types.JID, targets []types.JID, msg, decoy *waE2E.Message, hasDecoy bool, hideDecryptFail bool, deviceMode string) (types.MessageID, error) {
+func sprSendPrivate(ctx context.Context, client *whatsmeow.Client, info *types.GroupInfo, chat types.JID, id types.MessageID, targets []types.JID, msg, decoy *waE2E.Message, hasDecoy bool, hideDecryptFail bool, deviceMode string) (types.MessageID, error) {
 	ownID, ok := sprOwnID(client, info)
 	if !ok {
 		return "", fmt.Errorf("identitas bot belum siap")
 	}
-	msgID := client.GenerateMessageID()
+	// id kosong = generate baru; id terisi dipakai apa adanya — penting untuk
+	// pesan yang ID-nya dirujuk pesan lain (mis. induk album: anak-anak
+	// mengasosiasikan diri ke ID ini, jadi ID harus sama dengan yang
+	// pemanggil tentukan lewat SendRequestExtra).
+	msgID := id
+	if msgID == "" {
+		msgID = client.GenerateMessageID()
+	}
 	sendErr := func() error {
 		if err := sprResetSenderKey(ctx, client, chat); err != nil {
 			return err
@@ -567,7 +574,7 @@ func sprPrivateReplyHook(ctx context.Context, mctx *store.MessageContext, text s
 		}
 	}
 	// Setara `.spr <id> <nomor> <pesan> -hide`: tanpa decoy, hide aktif.
-	msgID, err := sprSendPrivate(ctx, mctx.Client, info, mctx.Chat, []types.JID{target}, privMsg, nil, false, true, "all")
+	msgID, err := sprSendPrivate(ctx, mctx.Client, info, mctx.Chat, "", []types.JID{target}, privMsg, nil, false, true, "all")
 	if err != nil {
 		return true, fmt.Errorf("balasan privat gagal: %v", err)
 	}
@@ -600,7 +607,7 @@ func sprPrivateReplyHook(ctx context.Context, mctx *store.MessageContext, text s
 // Bila syarat tidak terpenuhi, kembalikan (false, "", nil) supaya pesan
 // dikirim normal. Bila syarat terpenuhi, pesan HANYA dikirim privat — tidak
 // pernah fallback ke kiriman publik, supaya isi privat tidak bocor ke grup.
-func sprPrivateSendHook(ctx context.Context, mctx *store.MessageContext, msg *waE2E.Message) (bool, types.MessageID, error) {
+func sprPrivateSendHook(ctx context.Context, mctx *store.MessageContext, msg *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (bool, types.MessageID, error) {
 	if mctx == nil || mctx.Client == nil || !mctx.IsGroup() || msg == nil {
 		return false, "", nil
 	}
@@ -633,7 +640,13 @@ func sprPrivateSendHook(ctx context.Context, mctx *store.MessageContext, msg *wa
 	// Setara `.spr <id> <nomor> <pesan> -hide`: tanpa decoy, hide aktif.
 	// msg dikirim apa adanya (tipe apa pun); retry target mendapat isi yang
 	// sama dari entry SPR, retry non-target ditolak (tanpa decoy).
-	msgID, err := sprSendPrivate(ctx, mctx.Client, info, mctx.Chat, []types.JID{target}, msg, nil, false, true, "all")
+	// Teruskan ID kustom pemanggil (bila ada di extra) supaya pesan yang
+	// ID-nya dirujuk pesan lain (mis. induk album) tetap konsisten.
+	var id types.MessageID
+	if len(extra) > 0 && extra[0].ID != "" {
+		id = types.MessageID(extra[0].ID)
+	}
+	msgID, err := sprSendPrivate(ctx, mctx.Client, info, mctx.Chat, id, []types.JID{target}, msg, nil, false, true, "all")
 	if err != nil {
 		return true, "", fmt.Errorf("kirim privat gagal: %v", err)
 	}
@@ -813,7 +826,7 @@ func handleSPR(ctx context.Context, mctx *store.MessageContext) error {
 		// Jalur kirim yang sama dipakai hook balasan privat mode "hide"
 		// (sprSendPrivate); targetUsers/ownID di atas kini dihitung ulang
 		// di dalam helper dari info+targets yang sama.
-		_, sendErr := sprSendPrivate(bg, client, info, chat, targets, realMsg, decoyMsg, p.hasDecoy, p.hideDecryptFail, p.deviceMode)
+		_, sendErr := sprSendPrivate(bg, client, info, chat, "", targets, realMsg, decoyMsg, p.hasDecoy, p.hideDecryptFail, p.deviceMode)
 		ok := sendErr == nil
 		var failMsg string
 		if sendErr != nil {

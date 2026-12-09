@@ -130,7 +130,7 @@ func SendLinkCard(ctx context.Context, mctx *store.MessageContext, card LinkCard
 	if strings.TrimSpace(body) == "" {
 		text = card.PageURL
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	resp, err := store.SendMessage(ctx, mctx, &waE2E.Message{
 		MessageContextInfo: &waE2E.MessageContextInfo{
 			MessageSecret: secret,
 		},

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	whatsmeow "github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
 	"wabot-go/internal/messaging"
 	"wabot-go/internal/messaging/msgbuilder"
@@ -103,7 +104,7 @@ func handleCarousel(ctx context.Context, mctx *store.MessageContext) error {
 		carousel.SetBody("🎠 *Carousel*")
 	}
 
-	_, err := carousel.Send(ctx, mctx.Client, mctx.Chat)
+	_, err := store.SendMessage(ctx, mctx, carousel.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
 	return err
 }
 

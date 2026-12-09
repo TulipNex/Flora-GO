@@ -42,7 +42,7 @@ func AlbumParentKey(chat types.JID, parentID types.MessageID) *waCommon.MessageK
 // dulu baru anak mengikuti tebakan terbaik dari perilaku klien — kalau uji
 // lapangan menunjukkan tidak mengelompok, coba urutan sebaliknya.
 func SendAlbumParent(ctx context.Context, mctx *store.MessageContext, parentID types.MessageID, nImage, nVideo int) error {
-	_, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	_, err := store.SendMessage(ctx, mctx, &waE2E.Message{
 		AlbumMessage: &waE2E.AlbumMessage{
 			ExpectedImageCount: proto.Uint32(uint32(nImage)),
 			ExpectedVideoCount: proto.Uint32(uint32(nVideo)),

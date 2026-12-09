@@ -23,9 +23,9 @@ import (
 	"wabot-go/internal/timex"
 	"wabot-go/plugins"
 
-	"github.com/xuri/excelize/v2"
 	whatsmeow "github.com/polymorfa/hypermeow"
 	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/xuri/excelize/v2"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -273,7 +273,7 @@ func sendExcelDocument(mctx *store.MessageContext, data []byte, filename string)
 	if err != nil {
 		return fmt.Errorf("gagal upload dokumen: %v", err)
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	resp, err := store.SendMessage(ctx, mctx, &waE2E.Message{
 		DocumentMessage: &waE2E.DocumentMessage{
 			URL:           proto.String(uploaded.URL),
 			DirectPath:    proto.String(uploaded.DirectPath),
