@@ -49,9 +49,32 @@ func archiveOutgoingIfMain(mctx *MessageContext, msgID string, msg *waE2E.Messag
 	}
 }
 
+// PrivateReplyHook, bila di-set (oleh plugin SPR), dipanggil setiap helper
+// teks di bawah sebelum kirim biasa. Hook memutuskan apakah balasan dialihkan
+// ke jalur privat (SPR) — mis. saat mode bot = "hide" di grup.
+// Bila hook mengembalikan handled=true, helper TIDAK mengirim balasan normal
+// (hook sudah mengirim privat + mencatat bookkeeping sendiri, atau gagal
+// dengan error yang sengaja menahan kiriman publik supaya isi privat tidak
+// bocor ke grup). Bila handled=false, helper mengirim normal seperti biasa.
+// Hook HARUS fail-open ke (false, nil) untuk semua kondisi yang bukan
+// "balasan ini memang harus privat".
+var PrivateReplyHook func(ctx context.Context, mctx *MessageContext, text string) (handled bool, err error)
+
+// tryPrivateReply memanggil PrivateReplyHook bila ada. Dipakai semua helper
+// teks supaya perilaku hide-mode konsisten di semua jalur balasan.
+func tryPrivateReply(ctx context.Context, mctx *MessageContext, text string) (bool, error) {
+	if PrivateReplyHook == nil {
+		return false, nil
+	}
+	return PrivateReplyHook(ctx, mctx, text)
+}
+
 // ReplyText adalah helper supaya plugin tidak perlu menulis ulang boilerplate
 // SendMessage tiap kali membalas pesan teks biasa.
 func ReplyText(ctx context.Context, mctx *MessageContext, text string) error {
+	if handled, err := tryPrivateReply(ctx, mctx, text); handled {
+		return err
+	}
 	outMsg := &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text: proto.String(text),
@@ -124,6 +147,9 @@ func sendLocation(ctx context.Context, mctx *MessageContext, reply bool, name, a
 // ReplyTextAgent sama seperti ReplyText tapi mencatat agent:true —
 // dipakai HANYA bubble pertama balasan AI (lihat sendBubbles).
 func ReplyTextAgent(ctx context.Context, mctx *MessageContext, text string) error {
+	if handled, err := tryPrivateReply(ctx, mctx, text); handled {
+		return err
+	}
 	outMsg := &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text: proto.String(text),
@@ -156,6 +182,9 @@ func ReplyTextAgent(ctx context.Context, mctx *MessageContext, text string) erro
 // Tiap JID dinormalisasi via ToNonAD di sini supaya device/agent tidak ikut
 // terbawa dan merusak pairing.
 func ReplyTextWithMentions(ctx context.Context, mctx *MessageContext, text string, mentions []types.JID) error {
+	if handled, err := tryPrivateReply(ctx, mctx, text); handled {
+		return err
+	}
 	bare := make([]string, 0, len(mentions))
 	for _, jid := range mentions {
 		bare = append(bare, jid.ToNonAD().String())
@@ -183,6 +212,9 @@ func ReplyTextWithMentions(ctx context.Context, mctx *MessageContext, text strin
 // SendTextAgent sama seperti SendText tapi mencatat agent:true — dipakai
 // bubble ke-2 dst balasan AI.
 func SendTextAgent(ctx context.Context, mctx *MessageContext, text string) error {
+	if handled, err := tryPrivateReply(ctx, mctx, text); handled {
+		return err
+	}
 	outMsg := &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text: proto.String(text),
@@ -203,6 +235,9 @@ func SendTextAgent(ctx context.Context, mctx *MessageContext, text string) error
 // ReplyTextWithMentions: teks WAJIB mengandung "@<User>" yang sama persis
 // dengan JID-nya.
 func SendTextWithMentions(ctx context.Context, mctx *MessageContext, text string, mentions []types.JID) error {
+	if handled, err := tryPrivateReply(ctx, mctx, text); handled {
+		return err
+	}
 	bare := make([]string, 0, len(mentions))
 	for _, jid := range mentions {
 		bare = append(bare, jid.ToNonAD().String())
@@ -244,6 +279,9 @@ func SendReaction(ctx context.Context, mctx *MessageContext, emoji string) error
 // hanya bubble pertama yang reply ke pesan user, sisanya pesan lepas
 // supaya terasa natural seperti orang mengetik beberapa pesan berturut.
 func SendText(ctx context.Context, mctx *MessageContext, text string) error {
+	if handled, err := tryPrivateReply(ctx, mctx, text); handled {
+		return err
+	}
 	outMsg := &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text: proto.String(text),
