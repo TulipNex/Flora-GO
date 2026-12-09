@@ -14,7 +14,7 @@ func init() {
 func RegisterMode(r *Registry) {
 	r.Register(Command{
 		Name:        "mode",
-		Description: "Mode bot (self/public)",
+		Description: "Mode bot (self/public/hide)",
 		Category:    CategoryOwner,
 		Handler:     handleMode,
 	})
@@ -22,7 +22,9 @@ func RegisterMode(r *Registry) {
 
 func modeUsage(currentMode string) string {
 	status := "publik"
-	if currentMode == store.BotModeSelf || currentMode == "private" {
+	if currentMode == store.BotModeHide {
+		status = "hide"
+	} else if currentMode == store.BotModeSelf || currentMode == "private" {
 		status = "private"
 	}
 	return Help(HelpSpec{
@@ -30,10 +32,11 @@ func modeUsage(currentMode string) string {
 		Status:  status,
 		Cmd:     "Set",
 		Formats: []string{".mode <state>"},
-		Contoh:  ".mode private",
+		Contoh:  ".mode hide",
 		Params: []string{
 			"public  : akses umum",
 			"private : khusus owner",
+			"hide    : self + balasan di grup privat (hanya owner baca)",
 		},
 	})
 }
@@ -50,13 +53,20 @@ func handleMode(ctx context.Context, mctx *store.MessageContext) error {
 		}
 		return store.ReplyText(ctx, mctx, modeUsage(mode))
 	}
-	// Normalisasi alias: "private" dipetakan ke BotModeSelf ("self")
+	// Normalisasi alias: "private" dipetakan ke BotModeSelf ("self"),
+	// "hide" dipetakan ke BotModeHide ("hide").
 	targetMode := arg
 	if targetMode == "private" {
 		targetMode = store.BotModeSelf
 	}
+	if targetMode == "hide" {
+		targetMode = store.BotModeHide
+	}
 	if err := store.GroupsFor(mctx.Client).SetBotMode(ctx, targetMode); err != nil {
 		return store.ReplyText(ctx, mctx, modeUsage(""))
+	}
+	if targetMode == store.BotModeHide {
+		return store.ReplyText(ctx, mctx, "Mode hide aktif. (self + balasan di grup privat, non-target lihat bubble kosong.)")
 	}
 	if targetMode == store.BotModeSelf {
 		return store.ReplyText(ctx, mctx, "Mode private aktif.")

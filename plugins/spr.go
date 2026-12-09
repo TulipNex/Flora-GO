@@ -23,6 +23,10 @@ import (
 
 func init() {
 	registerPlugin(RegisterSPR)
+	// Mode "hide": semua balasan teks di grup dialihkan ke jalur privat SPR
+	// (lihat sprPrivateReplyHook). Hook di-set sekali di sini; store hanya
+	// memanggilnya, logika privat tetap di file ini.
+	store.PrivateReplyHook = sprPrivateReplyHook
 }
 
 // RegisterSPR mendaftarkan command ".spr" (Send Private Reply, owner-only).
@@ -51,6 +55,12 @@ const (
 	// sprMaxEntries pagu entri in-memory (fail-safe kalau bot dipakai agresif).
 	sprMaxEntries = 500
 )
+
+// sprInvisibleDecoy adalah decoy tak-kelihatan (zero-width space, U+200B)
+// untuk balasan privat mode "hide": non-target yang me-retry pesan akan
+// menerima decoy ini, sehingga bubble "menunggu pesan" terganti bubble
+// kosong — tanpa teks, tanpa indikator gagal. Target tetap membaca isi asli.
+const sprInvisibleDecoy = "\u200b"
 
 // sprEntry menyimpan konteks satu pesan SPR yang sudah dikirim, dipakai
 // untuk menjawab retry receipt: target → isi asli, non-target → decoy
@@ -461,6 +471,114 @@ func sprResetSenderKey(ctx context.Context, client *whatsmeow.Client, chat types
 	return client.Store.SenderKeys.PutSenderKey(ctx, chat.String(), sender, blob)
 }
 
+// sprSendPrivate mengirim satu pesan di grup yang hanya bisa dibaca targets.
+// Urutan: reset sender key -> kirim selektif -> catat entri retry -> reset
+// lagi. Sinkron; pemanggil boleh membungkus goroutine. Mengembalikan message
+// ID ("" bila gagal). Dipakai .spr dan hook balasan privat mode "hide",
+// supaya keduanya memakai jalur yang sama (bukan duplikasi).
+func sprSendPrivate(ctx context.Context, client *whatsmeow.Client, info *types.GroupInfo, chat types.JID, targets []types.JID, msg, decoy *waE2E.Message, hasDecoy bool, hideDecryptFail bool, deviceMode string) (types.MessageID, error) {
+	ownID, ok := sprOwnID(client, info)
+	if !ok {
+		return "", fmt.Errorf("identitas bot belum siap")
+	}
+	msgID := client.GenerateMessageID()
+	sendErr := func() error {
+		if err := sprResetSenderKey(ctx, client, chat); err != nil {
+			return err
+		}
+		if _, err := sprSendGroupSelective(ctx, client, ownID, chat, targets, msgID, proto.Clone(msg).(*waE2E.Message), hideDecryptFail, deviceMode); err != nil {
+			return err
+		}
+		sprMu.Lock()
+		sprPruneLocked()
+		sprEntries[sprKey(chat, msgID)] = &sprEntry{
+			targets:  sprRememberTargetUsers(info, targets),
+			original: proto.Clone(msg).(*waE2E.Message),
+			decoy:    decoy,
+			hasDecoy: hasDecoy,
+			created:  time.Now(),
+		}
+		sprMu.Unlock()
+		return nil
+	}()
+	// Putus rantai segera, apapun hasil kirim, supaya jendela kunci menyusut.
+	if err := sprResetSenderKey(ctx, client, chat); err != nil {
+		logfmt.Warn("SPR: gagal reset kunci pasca-kirim: %v\n", err)
+	}
+	if sendErr != nil {
+		return "", sendErr
+	}
+	return msgID, nil
+}
+
+// sprPrivateReplyHook mengalihkan balasan teks di grup ke jalur privat (SPR)
+// bila mode bot = "hide". Dipanggil store lewat PrivateReplyHook di awal
+// setiap helper teks (ReplyText/SendText/dll).
+//
+// Syarat aktif: chat adalah grup, mode = "hide", pengirim = owner. Bila salah
+// satu tidak terpenuhi, kembalikan (false, nil) supaya balasan dikirim normal.
+// Bila syarat terpenuhi, balasan HANYA dikirim privat — tidak pernah fallback
+// ke kiriman publik, supaya isi privat tidak bocor ke grup. Kegagalan privat
+// (mis. target tak ter-resolve / kirim gagal) dikembalikan sebagai error
+// dengan handled=true, sehingga pemanggil tidak mengirim apa-apa ke grup.
+//
+// Isi privat = teks balasan + quote ke pesan pemicu (seperti ReplyText).
+// Decoy = sprInvisibleDecoy, supaya non-target yang me-retry mendapat bubble
+// kosong, bukan "menunggu pesan" dan bukan indikator gagal.
+func sprPrivateReplyHook(ctx context.Context, mctx *store.MessageContext, text string) (bool, error) {
+	if mctx == nil || mctx.Client == nil || !mctx.IsGroup() {
+		return false, nil
+	}
+	mode, err := store.GroupsFor(mctx.Client).GetBotMode(ctx)
+	if err != nil || mode != store.BotModeHide {
+		return false, nil
+	}
+	if !IsOwner(mctx) {
+		return false, nil
+	}
+	info, err := sprGroupInfo(ctx, mctx, mctx.Chat)
+	if err != nil {
+		return true, fmt.Errorf("balasan privat gagal: info grup tak tersedia: %v", err)
+	}
+	// Target = pengirim command (owner). Coba Sender, lalu SenderAlt.
+	var target types.JID
+	if c, ok := sprCanonicalJID(info, mctx.Sender); ok {
+		target = c
+	} else if mctx.RawEvt != nil {
+		if c, ok := sprCanonicalJID(info, mctx.RawEvt.Info.SenderAlt); ok {
+			target = c
+		}
+	}
+	if target.IsEmpty() {
+		return true, fmt.Errorf("balasan privat gagal: owner tak ditemukan di grup")
+	}
+	privMsg := &waE2E.Message{
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(text),
+		},
+	}
+	if mctx.RawEvt != nil && mctx.RawEvt.Info.ID != "" {
+		privMsg.ExtendedTextMessage.ContextInfo = &waE2E.ContextInfo{
+			StanzaID:      proto.String(mctx.RawEvt.Info.ID),
+			Participant:   proto.String(mctx.Sender.String()),
+			QuotedMessage: mctx.RawEvt.Message,
+		}
+	}
+	decoyMsg := &waE2E.Message{
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(sprInvisibleDecoy)},
+	}
+	msgID, err := sprSendPrivate(ctx, mctx.Client, info, mctx.Chat, []types.JID{target}, privMsg, decoyMsg, true, true, "all")
+	if err != nil {
+		return true, fmt.Errorf("balasan privat gagal: %v", err)
+	}
+	store.LogOutgoing(mctx, "spr-hide", text)
+	store.TrackBotMessageID(string(msgID), text)
+	if store.IsMainClient(mctx.Client) {
+		store.ArchiveOutgoingMessage(mctx.Chat.String(), string(msgID), privMsg)
+	}
+	return true, nil
+}
+
 // ---------------------------------------------------------------------------
 // Handler
 // ---------------------------------------------------------------------------
@@ -631,31 +749,16 @@ func handleSPR(ctx context.Context, mctx *store.MessageContext) error {
 	go func(mctx *store.MessageContext, chat types.JID, info *types.GroupInfo, p sprParsed, targets []types.JID, targetUsers map[string]bool, ownID types.JID, realMsg, decoyMsg *waE2E.Message) {
 		bg := context.Background()
 		client := mctx.Client
-		msgID := client.GenerateMessageID()
-		ok := true
+		// Jalur kirim yang sama dipakai hook balasan privat mode "hide"
+		// (sprSendPrivate); targetUsers/ownID di atas kini dihitung ulang
+		// di dalam helper dari info+targets yang sama.
+		_, sendErr := sprSendPrivate(bg, client, info, chat, targets, realMsg, decoyMsg, p.hasDecoy, p.hideDecryptFail, p.deviceMode)
+		ok := sendErr == nil
 		var failMsg string
-		if err := sprResetSenderKey(bg, client, chat); err != nil {
-			ok = false
-			failMsg = err.Error()
-		} else if _, err := sprSendGroupSelective(bg, client, ownID, chat, targets, msgID, proto.Clone(realMsg).(*waE2E.Message), p.hideDecryptFail, p.deviceMode); err != nil {
-			ok = false
-			failMsg = err.Error()
+		if sendErr != nil {
+			failMsg = sendErr.Error()
 		} else {
-			sprMu.Lock()
-			sprPruneLocked()
-			sprEntries[sprKey(chat, msgID)] = &sprEntry{
-				targets:  targetUsers,
-				original: proto.Clone(realMsg).(*waE2E.Message),
-				decoy:    decoyMsg,
-				hasDecoy: p.hasDecoy,
-				created:  time.Now(),
-			}
-			sprMu.Unlock()
 			store.LogOutgoing(mctx, "spr", p.message)
-		}
-		// Putus rantai segera.
-		if err := sprResetSenderKey(bg, client, chat); err != nil {
-			logfmt.Warn("SPR: gagal reset kunci pasca-kirim: %v\n", err)
 		}
 
 		msg := ""

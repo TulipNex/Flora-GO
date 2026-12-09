@@ -18,11 +18,16 @@ import (
 // dibuat di InitGroupDB (groupdb.go) dan reuse koneksi group.db yang sama —
 // tidak ada file database baru, supaya urutan init di main.go tidak berubah.
 
-// Mode bot yang didukung: "self" (hanya owner yang dilayani) atau
-// "public" (semua orang dilayani, perilaku default).
+// Mode bot yang didukung:
+//   - "self": hanya owner yang dilayani.
+//   - "public": semua orang dilayani, perilaku default.
+//   - "hide": seperti self, DITAMBAH balasan teks di grup dikirim privat
+//     via SPR — hanya owner yang bisa membaca, non-target melihat bubble
+//     kosong (decoy tak-kelihatan).
 const (
 	BotModeSelf   = "self"
 	BotModePublic = "public"
+	BotModeHide   = "hide"
 )
 
 // ensureCacheLoaded memuat data status bot_mode, banned_users, trusted_users,
@@ -51,7 +56,7 @@ func (g *GroupDB) ensureCacheLoaded(ctx context.Context) error {
 	if err != nil && !isNoRowsError(err) {
 		return err
 	}
-	if mode != BotModeSelf && mode != BotModePublic {
+	if mode != BotModeSelf && mode != BotModePublic && mode != BotModeHide {
 		mode = BotModePublic
 	}
 	g.botMode = mode
@@ -291,19 +296,30 @@ func (g *GroupDB) GetBotMode(ctx context.Context) (string, error) {
 	return g.botMode, nil
 }
 
-// IsSelfMode true kalau bot sedang mode self (hanya owner yang dilayani).
+// IsSelfMode true kalau bot sedang mode self ATAU hide (keduanya hanya
+// owner yang dilayani). Mode hide = self + balasan grup diprivatkan.
 func (g *GroupDB) IsSelfMode(ctx context.Context) (bool, error) {
 	mode, err := g.GetBotMode(ctx)
 	if err != nil {
 		return false, err
 	}
-	return mode == BotModeSelf, nil
+	return mode == BotModeSelf || mode == BotModeHide, nil
 }
 
-// SetBotMode menyimpan mode bot, hanya menerima "self"/"public".
+// IsHideMode true kalau bot sedang mode hide (self + balasan teks di grup
+// dikirim privat via SPR, non-target melihat bubble kosong).
+func (g *GroupDB) IsHideMode(ctx context.Context) (bool, error) {
+	mode, err := g.GetBotMode(ctx)
+	if err != nil {
+		return false, err
+	}
+	return mode == BotModeHide, nil
+}
+
+// SetBotMode menyimpan mode bot, hanya menerima "self"/"public"/"hide".
 func (g *GroupDB) SetBotMode(ctx context.Context, mode string) error {
 	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode != BotModeSelf && mode != BotModePublic {
+	if mode != BotModeSelf && mode != BotModePublic && mode != BotModeHide {
 		return errInvalidMode(mode)
 	}
 	_, err := g.db.ExecContext(ctx, `INSERT OR REPLACE INTO bot_settings (key, value) VALUES ('mode', ?)`, mode)
