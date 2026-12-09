@@ -75,7 +75,7 @@ func RegisterStickerWatermark(r *Registry) {
 			} else {
 				// Gambar biasa — convert dulu ke webp 512x512 lewat pipeline
 				// yang sama dengan command .sticker.
-				webpBytes, err = convertToStickerWebp(ctx, mediaBytes, false)
+				webpBytes, err = convertToStickerWebp(ctx, mediaBytes, false, stickerAudioCropFit)
 				if err != nil {
 					return store.ReplyText(ctx, mctx, "Gagal convert ke stiker, coba stiker lain.")
 				}

@@ -70,28 +70,12 @@ func parseStickerAudioCrop(args []string) stickerAudioCropMode {
 	}
 }
 
-// stickerAudioVideoFilter merakit filter -vf untuk frame video stiker.
-// Mode fit mempertahankan perilaku lama (scale-down + pad transparan); mode
-// crop memotong ke persegi 1:1 lebih dulu baru diskalakan ke 512x512, jadi
-// tidak ada area transparan. Ekspresi min() butuh koma yang di-escape (\,)
-// karena koma adalah pemisah filter di filtergraph ffmpeg.
+// stickerAudioVideoFilter merakit filter -vf untuk frame video stiker:
+// prefix fps + filter scale/crop yang sama dengan .sticker (lihat
+// stickerCropScaleFilter di sticker.go), supaya kedua command selalu punya
+// perilaku crop yang identik.
 func stickerAudioVideoFilter(mode stickerAudioCropMode) string {
-	const square = `min(iw\,ih)`
-	switch mode {
-	case stickerAudioCropCenter:
-		return fmt.Sprintf("fps=fps=10,crop=%s:%s,scale=512:512,format=rgba", square, square)
-	case stickerAudioCropTop:
-		return fmt.Sprintf("fps=fps=10,crop=%s:%s:(iw-ow)/2:0,scale=512:512,format=rgba", square, square)
-	case stickerAudioCropBottom:
-		return fmt.Sprintf("fps=fps=10,crop=%s:%s:(iw-ow)/2:ih-oh,scale=512:512,format=rgba", square, square)
-	case stickerAudioCropLeft:
-		return fmt.Sprintf("fps=fps=10,crop=%s:%s:0:(ih-oh)/2,scale=512:512,format=rgba", square, square)
-	case stickerAudioCropRight:
-		return fmt.Sprintf("fps=fps=10,crop=%s:%s:iw-ow:(ih-oh)/2,scale=512:512,format=rgba", square, square)
-	default:
-		return "fps=fps=10,scale=512:512:force_original_aspect_ratio=decrease," +
-			"pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba"
-	}
+	return "fps=fps=10," + stickerCropScaleFilter(mode)
 }
 
 func RegisterStickerAudio(r *Registry) {
@@ -193,7 +177,7 @@ func RegisterStickerAudio(r *Registry) {
 				},
 			}
 
-			if _, err := store.SendMessage(ctx, mctx,  msg); err != nil {
+			if _, err := store.SendMessage(ctx, mctx, msg); err != nil {
 				logfmt.Warn("stickeraudio: kirim gagal (%v)\n", err)
 				return store.ReplyText(ctx, mctx, "Gagal kirim audio sticker")
 			}
