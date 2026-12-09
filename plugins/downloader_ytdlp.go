@@ -174,7 +174,7 @@ func sendDlDocument(ctx context.Context, mctx *store.MessageContext, file, capti
 			Caption:       proto.String(caption),
 		},
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+	resp, err := store.SendMessage(ctx, mctx,  msg)
 	if err != nil {
 		return err
 	}
@@ -214,7 +214,7 @@ func pickDlFile(dir string) (string, error) {
 // sendDlStatus mengirim pesan status + mengembalikan ID-nya untuk dihapus
 // nanti setelah media terkirim.
 func sendDlStatus(ctx context.Context, mctx *store.MessageContext, text string) (types.MessageID, error) {
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	resp, err := store.SendMessage(ctx, mctx,  &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text)},
 	})
 	if err != nil {

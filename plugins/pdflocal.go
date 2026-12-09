@@ -170,7 +170,7 @@ func sendPDFLocalResult(ctx context.Context, mctx *store.MessageContext, data []
 	if err != nil {
 		return err
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	resp, err := store.SendMessage(ctx, mctx,  &waE2E.Message{
 		DocumentMessage: &waE2E.DocumentMessage{
 			URL:           proto.String(uploaded.URL),
 			DirectPath:    proto.String(uploaded.DirectPath),
@@ -385,7 +385,7 @@ func jpgReact(ctx context.Context, mctx *store.MessageContext, msgID, emoji stri
 	if mctx.IsGroup() {
 		key.Participant = proto.String(mctx.Sender.String())
 	}
-	_, _ = mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	_, _ = store.SendMessage(ctx, mctx,  &waE2E.Message{
 		ReactionMessage: &waE2E.ReactionMessage{
 			Key:  key,
 			Text: proto.String(emoji),

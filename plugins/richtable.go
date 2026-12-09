@@ -88,7 +88,7 @@ func handleRichTable(ctx context.Context, mctx *store.MessageContext) error {
 	// mendukungnya". Penanda itu yang membuat klien mengenali pesan ini
 	// sebagai balasan Meta AI; tombol "Unduh" adalah gerbang verifikasi
 	// tanda tangan palsu builder dan tidak bisa dihindari di format ini.
-	_, err := mctx.Client.SendMessage(ctx, mctx.Chat, b.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
+	_, err := store.SendMessage(ctx, mctx,  b.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
 	return err
 }
 

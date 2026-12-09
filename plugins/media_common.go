@@ -174,7 +174,7 @@ func sendGifPlayback(ctx context.Context, mctx *store.MessageContext, data []byt
 		}
 	}
 	msg := &waE2E.Message{VideoMessage: vm}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+	resp, err := store.SendMessage(ctx, mctx,  msg)
 	if err != nil {
 		return err
 	}

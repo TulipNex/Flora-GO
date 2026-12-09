@@ -167,7 +167,7 @@ func sendStickerWebp(ctx context.Context, mctx *store.MessageContext, webp []byt
 			Height:        proto.Uint32(512),
 		},
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+	resp, err := store.SendMessage(ctx, mctx,  msg)
 	if err != nil {
 		return fmt.Errorf("kirim: %w", err)
 	}

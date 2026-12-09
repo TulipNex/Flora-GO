@@ -166,7 +166,7 @@ func sendVoiceNote(ctx context.Context, mctx *store.MessageContext, data []byte,
 	if err != nil {
 		return err
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	resp, err := store.SendMessage(ctx, mctx,  &waE2E.Message{
 		AudioMessage: &waE2E.AudioMessage{
 			URL:           proto.String(uploaded.URL),
 			DirectPath:    proto.String(uploaded.DirectPath),

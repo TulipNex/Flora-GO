@@ -117,7 +117,7 @@ func vidMusicSend(ctx context.Context, mctx *store.MessageContext, src *waE2E.Vi
 	}
 	vm.Annotations = []*waE2E.InteractiveAnnotation{vidMusicAnnotation(title, author, attribution)}
 
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{VideoMessage: vm})
+	resp, err := store.SendMessage(ctx, mctx,  &waE2E.Message{VideoMessage: vm})
 	if err != nil {
 		return fmt.Errorf("gagal mengirim video: %w", err)
 	}

@@ -27,6 +27,9 @@ func init() {
 	// `.spr <id-grup> <nomor-owner> <balasan> -hide` (lihat
 	// sprPrivateReplyHook). Hook di-set sekali di sini.
 	store.PrivateReplyHook = sprPrivateReplyHook
+	// Jalur message-level: semua tipe pesan (teks, media, interaktif) yang
+	// dikirim lewat store.SendMessage dialihkan ke SPR privat bila mode hide.
+	store.PrivateSendHook = sprPrivateSendHook
 }
 
 // RegisterSPR mendaftarkan command ".spr" (Send Private Reply, owner-only).
@@ -574,6 +577,67 @@ func sprPrivateReplyHook(ctx context.Context, mctx *store.MessageContext, text s
 		store.ArchiveOutgoingMessage(mctx.Chat.String(), string(msgID), privMsg)
 	}
 	return true, nil
+}
+
+// sprPrivateSendHook adalah versi message-level dari sprPrivateReplyHook:
+// menerima waE2E.Message apa pun — teks, media (gambar/video/audio/dokumen/
+// stiker), maupun interaktif (carousel, A2UI/Bloks, tombol, list, polling) —
+// dan mengirimnya privat via SPR bila mode=hide + grup + owner. Dipanggil
+// store lewat PrivateSendHook dari store.SendMessage.
+//
+// Ini mengikuti pola sendPrivateRelay (SPRNIXELV1, ValdazGT): satu fungsi
+// kirim yang tidak peduli tipe pesan — payload apa pun di-encode lalu
+// dienkripsi dengan sender key yang hanya didistribusikan ke target
+// (include owner), dengan decrypt-fail="hide" dan mediatype di node enc.
+// HyperMeow sudah menaruh mediatype di skmsg untuk pesan media (sendGroup),
+// jadi jalur SPR di sini sudah generik per tipe pesan.
+//
+// Pesan protokol/aksi (ProtocolMessage, SenderKeyDistributionMessage) TIDAK
+// disembunyikan — revoke, member label, chat theme, dan sejenisnya harus
+// terkirim publik supaya fungsinya jalan. Hook ini HANYA mengirim dan
+// mengembalikan ID pesan; bookkeeping tetap tanggung jawab pemanggil
+// (pemanggil memakai ID yang dikembalikan untuk LogOutgoing/TrackBotMedia).
+// Bila syarat tidak terpenuhi, kembalikan (false, "", nil) supaya pesan
+// dikirim normal. Bila syarat terpenuhi, pesan HANYA dikirim privat — tidak
+// pernah fallback ke kiriman publik, supaya isi privat tidak bocor ke grup.
+func sprPrivateSendHook(ctx context.Context, mctx *store.MessageContext, msg *waE2E.Message) (bool, types.MessageID, error) {
+	if mctx == nil || mctx.Client == nil || !mctx.IsGroup() || msg == nil {
+		return false, "", nil
+	}
+	if msg.ProtocolMessage != nil || msg.SenderKeyDistributionMessage != nil {
+		return false, "", nil
+	}
+	mode, err := store.GroupsFor(mctx.Client).GetBotMode(ctx)
+	if err != nil || mode != store.BotModeHide {
+		return false, "", nil
+	}
+	if !IsOwner(mctx) {
+		return false, "", nil
+	}
+	info, err := sprGroupInfo(ctx, mctx, mctx.Chat)
+	if err != nil {
+		return true, "", fmt.Errorf("kirim privat gagal: info grup tak tersedia: %v", err)
+	}
+	// Target = pengirim command (owner). Coba Sender, lalu SenderAlt.
+	var target types.JID
+	if c, ok := sprCanonicalJID(info, mctx.Sender); ok {
+		target = c
+	} else if mctx.RawEvt != nil {
+		if c, ok := sprCanonicalJID(info, mctx.RawEvt.Info.SenderAlt); ok {
+			target = c
+		}
+	}
+	if target.IsEmpty() {
+		return true, "", fmt.Errorf("kirim privat gagal: owner tak ditemukan di grup")
+	}
+	// Setara `.spr <id> <nomor> <pesan> -hide`: tanpa decoy, hide aktif.
+	// msg dikirim apa adanya (tipe apa pun); retry target mendapat isi yang
+	// sama dari entry SPR, retry non-target ditolak (tanpa decoy).
+	msgID, err := sprSendPrivate(ctx, mctx.Client, info, mctx.Chat, []types.JID{target}, msg, nil, false, true, "all")
+	if err != nil {
+		return true, "", fmt.Errorf("kirim privat gagal: %v", err)
+	}
+	return true, msgID, nil
 }
 
 // ---------------------------------------------------------------------------

@@ -51,7 +51,7 @@ func handleRun(ctx context.Context, mctx *store.MessageContext) error {
 	if err != nil {
 		return store.ReplyText(ctx, mctx, err.Error())
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, out)
+	resp, err := store.SendMessage(ctx, mctx,  out)
 	if err != nil {
 		return store.ReplyText(ctx, mctx, fmt.Sprintf("Gagal kirim ulang (%s): %v", tipe, err))
 	}

@@ -57,7 +57,7 @@ func handlePlaySend(ctx context.Context, mctx *store.MessageContext) error {
 		return store.ReplyText(ctx, mctx, ErrMsg("Playground", "gagal menyiapkan bubble: "+err.Error()))
 	}
 
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg, extra)
+	resp, err := store.SendMessage(ctx, mctx,  msg, extra)
 	if err != nil {
 		_ = store.SendReaction(ctx, mctx, "❌")
 		return store.ReplyText(ctx, mctx, ErrMsg("Playground", fmt.Sprintf("gagal kirim bubble: %v", err)))

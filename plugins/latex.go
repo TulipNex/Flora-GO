@@ -82,6 +82,6 @@ func handleLatexDemo(ctx context.Context, mctx *store.MessageContext) error {
 			latexItem(ctx, mctx.Client, expr, expr),
 		)
 	}
-	_, err := mctx.Client.SendMessage(ctx, mctx.Chat, b.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
+	_, err := store.SendMessage(ctx, mctx,  b.Build(), whatsmeow.SendRequestExtra{ID: whatsmeow.GenerateMessageID()})
 	return err
 }

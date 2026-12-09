@@ -83,7 +83,7 @@ func runGitClone(ctx context.Context, mctx *store.MessageContext, repo external.
 	if err != nil {
 		return fmt.Errorf("upload gagal: %v", err)
 	}
-	resp, err := mctx.Client.SendMessage(ctx, mctx.Chat, &waE2E.Message{
+	resp, err := store.SendMessage(ctx, mctx,  &waE2E.Message{
 		DocumentMessage: &waE2E.DocumentMessage{
 			URL:           proto.String(uploaded.URL),
 			DirectPath:    proto.String(uploaded.DirectPath),
