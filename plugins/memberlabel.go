@@ -7,6 +7,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	whatsmeow "github.com/polymorfa/hypermeow"
+	waBinary "github.com/polymorfa/hypermeow/binary"
 	waE2E "github.com/polymorfa/hypermeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 	"wabot-go/internal/store"
@@ -31,9 +33,11 @@ func init() {
 // MemberLabel di proto HyperMeow yang ter-vendor cuma punya label +
 // labelTimestamp; showAdminBadge (field 3, varint bool) belum ada, jadi
 // di-encode sebagai unknown field (tag 0x18, value 0x01) supaya tetap
-// terkirim. Field 3 terkonfirmasi dari waproto (whatsapp-rust) yang
-// mendefinisikan MemberLabel { label=1, label_timestamp=2,
-// show_admin_badge=3 }.
+// terkirim. Field 3 terkonfirmasi dari waproto (whatsapp-rust) dan dari
+// decode/encode implementasi referensi Baileys (case 3 -> bool,
+// w.uint32(24).bool(...)). Pesan dikirim beserta node <meta>
+// (appdata=member_tag, tag_reason=user_update/user_delete) seperti
+// referensi Baileys, lewat SendRequestExtra.AdditionalNodes.
 func RegisterMemberLabel(r *Registry) {
 	r.Register(Command{
 		Name:        "setlabel",
@@ -54,7 +58,9 @@ func RegisterMemberLabel(r *Registry) {
 const memberLabelMaxLen = 30
 
 // sendMemberLabel mengirim protocolMessage GROUP_MEMBER_LABEL_CHANGE ke
-// grup saat ini. label kosong = hapus tag.
+// grup saat ini. label kosong = hapus tag. Dikirim beserta node <meta>
+// (appdata member_tag) seperti implementasi referensi Baileys: tag_reason
+// 'user_update' saat pasang tag, 'user_delete' saat hapus tag (label kosong).
 func sendMemberLabel(ctx context.Context, mctx *store.MessageContext, label string, showAdminBadge bool) error {
 	ml := &waE2E.MemberLabel{
 		Label:          proto.String(label),
@@ -62,6 +68,8 @@ func sendMemberLabel(ctx context.Context, mctx *store.MessageContext, label stri
 	}
 	if showAdminBadge {
 		// Field 3 (showAdminBadge, varint bool=true): tag (3<<3|0)=0x18, value 0x01.
+		// Terkonfirmasi dari decode referensi Baileys (case 3 -> r.bool(),
+		// encode w.uint32(24).bool(...)).
 		ml.ProtoReflect().SetUnknown([]byte{0x18, 0x01})
 	}
 	msg := &waE2E.Message{
@@ -70,7 +78,19 @@ func sendMemberLabel(ctx context.Context, mctx *store.MessageContext, label stri
 			MemberLabel: ml,
 		},
 	}
-	_, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg)
+	tagReason := "user_update"
+	if label == "" {
+		tagReason = "user_delete"
+	}
+	_, err := mctx.Client.SendMessage(ctx, mctx.Chat, msg, whatsmeow.SendRequestExtra{
+		AdditionalNodes: &[]waBinary.Node{{
+			Tag: "meta",
+			Attrs: waBinary.Attrs{
+				"tag_reason": tagReason,
+				"appdata":    "member_tag",
+			},
+		}},
+	})
 	return err
 }
 
