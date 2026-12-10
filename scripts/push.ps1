@@ -25,6 +25,10 @@ if ([string]::IsNullOrWhiteSpace($Message)) {
 
 Write-Host "== Menambahkan perubahan ==" -ForegroundColor Cyan
 git add .
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "git add gagal. Dibatalkan." -ForegroundColor Red
+    exit 1
+}
 
 # Tampilkan lagi ringkas apa yang akan di-commit, sebagai pengaman terakhir
 $staged = git diff --cached --name-only
@@ -54,8 +58,18 @@ if ($flagged) {
 
 Write-Host "== Commit ==" -ForegroundColor Cyan
 git commit -m "$Message"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Commit gagal - lihat pesan git di atas. Dibatalkan." -ForegroundColor Red
+    exit 1
+}
 
 Write-Host "== Push ke GitHub ==" -ForegroundColor Cyan
 git push
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Push GAGAL. Commit sudah tersimpan di laptop, belum terkirim." -ForegroundColor Red
+    Write-Host "Kalau ditolak karena remote lebih dulu maju (VPS sudah push), tarik dulu:" -ForegroundColor Yellow
+    Write-Host "  .\scripts\pull.ps1 -Stash" -ForegroundColor Yellow
+    exit 1
+}
 
 Write-Host "Selesai." -ForegroundColor Green
