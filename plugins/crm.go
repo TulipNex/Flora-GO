@@ -32,7 +32,7 @@ func RegisterCRM(r *Registry) {
 	})
 }
 
-// ArchiveIncoming mengarsipkan satu pesan MASUK ke data/crm.db. Dipanggil
+// ArchiveIncoming mengarsipkan satu pesan MASUK ke data/florian.db. Dipanggil
 // handler untuk tiap pesan (setelah gerbang ban). Murni observasi: tak
 // mengkonsumsi/mutasi evt, fail-soft total (DB mati = no-op, tak pernah
 // error ke user karena arsip bukan interaksi).
@@ -61,7 +61,7 @@ var crmRowidRe = regexp.MustCompile(`^#(\d+)$`)
 // pesan error/metadata.
 func resolveCRMTarget(mctx *store.MessageContext) (*store.CRMRow, string, error) {
 	if store.CRM() == nil {
-		return nil, "", fmt.Errorf("Arsip mati (crm.db tidak terbuka).")
+		return nil, "", fmt.Errorf("Arsip mati (florian.db tidak terbuka).")
 	}
 	if len(mctx.Args) > 0 {
 		if m := crmRowidRe.FindStringSubmatch(strings.TrimSpace(mctx.Args[0])); m != nil {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -243,6 +244,77 @@ func (g *GroupDB) FindGroupMember(ctx context.Context, chatJID, token string) (*
 	m.IsSuperAdmin = super == 1
 	m.Present = present == 1
 	return &m, nil
+}
+
+// dedupStrings membuang string kosong + duplikat (urutan pertama dipertahankan).
+func dedupStrings(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// FindGroupMembersByTokens mencari banyak anggota grup sekaligus dalam satu
+// query (IN-clause atas pn/lid/jid/user_id). Dipakai resolver target
+// SPR/SBPR supaya resolve N target tidak jadi N query per token. Balikan
+// dipetakan dari tiap token yang cocok (pn/lid/jid/id) ke baris member-nya;
+// token yang tidak cocok tidak ada di map.
+func (g *GroupDB) FindGroupMembersByTokens(ctx context.Context, chatJID string, tokens []string) (map[string]*GroupMember, error) {
+	out := map[string]*GroupMember{}
+	if g == nil || g.db == nil {
+		return out, fmt.Errorf("group.db mati")
+	}
+	toks := dedupStrings(tokens)
+	if len(toks) == 0 || chatJID == "" {
+		return out, nil
+	}
+	ph := make([]string, len(toks))
+	for i := range toks {
+		ph[i] = "?"
+	}
+	inClause := strings.Join(ph, ",")
+	// Argumen diulang per kolom (urutan placeholder: pn, lid, jid, user_id).
+	args := []any{chatJID}
+	for c := 0; c < 4; c++ {
+		for _, tk := range toks {
+			args = append(args, tk)
+		}
+	}
+	q := fmt.Sprintf(`SELECT chat_jid, user_id, jid, lid, pn, pushname, is_admin, is_superadmin,
+		present, joined_at, left_at, first_seen, last_seen, updated_at
+		FROM group_members
+		WHERE chat_jid = ? AND (pn IN (%s) OR lid IN (%s) OR jid IN (%s) OR CAST(user_id AS TEXT) IN (%s))`,
+		inClause, inClause, inClause, inClause)
+	rows, err := g.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m GroupMember
+		var admin, super, present int
+		if err := rows.Scan(&m.ChatJID, &m.UserID, &m.JID, &m.LID, &m.PN, &m.PushName,
+			&admin, &super, &present, &m.JoinedAt, &m.LeftAt, &m.FirstSeen, &m.LastSeen, &m.UpdatedAt); err != nil {
+			return out, err
+		}
+		m.IsAdmin = admin == 1
+		m.IsSuperAdmin = super == 1
+		m.Present = present == 1
+		mc := m
+		for _, k := range []string{m.PN, m.LID, m.JID, strconv.FormatInt(m.UserID, 10)} {
+			if k != "" {
+				out[k] = &mc
+			}
+		}
+	}
+	return out, rows.Err()
 }
 
 // CountGroupMembers menghitung anggota grup.

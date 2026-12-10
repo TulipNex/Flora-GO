@@ -39,10 +39,11 @@ func RegisterUserDB(r *Registry) {
 func userdbUsage() string {
 	var sb strings.Builder
 	sb.WriteString(Title("Direktori user") + "\n\n")
-	sb.WriteString("`Sync`\nFormat :\n- .userdb sync <id|user>\n- .userdb syncpp <id|user>\nContoh : .userdb sync 001\n\n")
+	sb.WriteString("`Sync`\nFormat :\n- .userdb sync <id|user>\n- .userdb syncpp <id|user>\n- .userdb sync <id1> <id2> ...\n- .userdb syncall\nContoh : .userdb sync 001\n\n")
 	sb.WriteString(Code(
 		"sync   : simpan identitas",
 		"syncpp : simpan foto",
+		"syncall: semua grup (identitas + foto)",
 	) + "\n\n")
 	sb.WriteString("`Lainnya`\nFormat :\n- .userdb status\n- .userdb info <user>\n- .userdb stats\n- .userdb prune\n\n")
 	sb.WriteString(Code(
@@ -87,6 +88,8 @@ func handleUserDB(ctx context.Context, mctx *store.MessageContext) error {
 		return userdbSync(ctx, mctx, rest, false)
 	case "syncpp":
 		return userdbSync(ctx, mctx, rest, true)
+	case "syncall", "syncsemua":
+		return userdbSyncAll(ctx, mctx)
 	case "status":
 		return userdbStatus(ctx, mctx)
 	case "info":
@@ -105,7 +108,7 @@ func handleUserDB(ctx context.Context, mctx *store.MessageContext) error {
 func userdbSync(ctx context.Context, mctx *store.MessageContext, rest string, withPhotos bool) error {
 	users := store.Users()
 	if users == nil {
-		return store.ReplyText(ctx, mctx, "users.db mati.")
+		return store.ReplyText(ctx, mctx, "florian.db mati.")
 	}
 	gdb := store.GroupsFor(mctx.Client)
 
@@ -115,6 +118,21 @@ func userdbSync(ctx context.Context, mctx *store.MessageContext, rest string, wi
 			return store.ReplyText(ctx, mctx, "Sebutkan ID grup atau target user.\n\n"+userdbUsage())
 		}
 		rest = mctx.Chat.String()
+	}
+
+	// Beberapa ID grup sekaligus (identitas saja, jalan di background):
+	// ".userdb sync 001 002". Hanya bila SEMUA token berupa ID grup valid;
+	// kalau tidak, jatuh ke jalur lama (satu grup / satu user).
+	if !withPhotos {
+		if groups, ok := userdbResolveGroupIDs(ctx, mctx, rest); ok && len(groups) > 1 {
+			st, started := tryStartSyncAll(fmt.Sprintf("sync %d grup", len(groups)), len(groups))
+			if !started {
+				return store.ReplyText(ctx, mctx, "Sync semua grup sedang berjalan. Cek .userdb status.")
+			}
+			_ = store.ReplyText(ctx, mctx, fmt.Sprintf("Sync %d grup dimulai (identitas saja). Progres: .userdb status", len(groups)))
+			go userdbRunSyncAll(mctx.Client, mctx.Chat, st, groups, false)
+			return nil
+		}
 	}
 
 	// Coba resolve sebagai grup (1-4 digit / ID).
@@ -376,7 +394,7 @@ func userdbInfo(ctx context.Context, mctx *store.MessageContext, rest string) er
 
 	users := store.Users()
 	if users == nil {
-		return store.ReplyText(ctx, mctx, "users.db mati.")
+		return store.ReplyText(ctx, mctx, "florian.db mati.")
 	}
 
 	var rec *store.UserRecord
@@ -457,7 +475,7 @@ func userdbInfo(ctx context.Context, mctx *store.MessageContext, rest string) er
 		return store.ReplyText(ctx, mctx, caption)
 	}
 	im.Caption = proto.String(caption)
-	_, err = store.SendMessage(ctx, mctx,  &waE2E.Message{ImageMessage: im})
+	_, err = store.SendMessage(ctx, mctx, &waE2E.Message{ImageMessage: im})
 	if err != nil {
 		return store.ReplyText(ctx, mctx, caption)
 	}
@@ -468,36 +486,64 @@ func userdbInfo(ctx context.Context, mctx *store.MessageContext, rest string) er
 // --- status ---
 
 func userdbStatus(ctx context.Context, mctx *store.MessageContext) error {
-	userdirSyncMu.Lock()
-	defer userdirSyncMu.Unlock()
-	if len(userdirSyncs) == 0 {
-		return store.ReplyText(ctx, mctx, "Belum ada sync foto berjalan/selesai.")
-	}
-	keys := make([]string, 0, len(userdirSyncs))
-	for k := range userdirSyncs {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var sb strings.Builder
-	sb.WriteString("Sync foto:")
-	for _, k := range keys {
-		st := userdirSyncs[k]
-		st.mu.Lock()
+	userdirSyncMu.Lock()
+	if len(userdirSyncs) > 0 {
+		keys := make([]string, 0, len(userdirSyncs))
+		for k := range userdirSyncs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		sb.WriteString("Sync foto:")
+		for _, k := range keys {
+			st := userdirSyncs[k]
+			st.mu.Lock()
+			state := "berjalan"
+			if st.Done {
+				state = "selesai"
+			}
+			line := fmt.Sprintf("\n- %s: %s", st.Label, state)
+			if st.Done {
+				line += fmt.Sprintf(" | %s", userdbSyncSummary(st.Result))
+			} else {
+				line += fmt.Sprintf(" | mulai %s", st.Started.Format("15:04:05"))
+			}
+			if st.Err != nil {
+				line += fmt.Sprintf(" | err: %v", st.Err)
+			}
+			st.mu.Unlock()
+			sb.WriteString(line)
+		}
+	}
+	userdirSyncMu.Unlock()
+	syncAllMu.Lock()
+	cur := syncAllCurrent
+	syncAllMu.Unlock()
+	if cur != nil {
+		cur.mu.Lock()
+		if sb.Len() > 0 {
+			sb.WriteString("\n\n")
+		}
 		state := "berjalan"
-		if st.Done {
+		if cur.Done {
 			state = "selesai"
 		}
-		line := fmt.Sprintf("\n- %s: %s", st.Label, state)
-		if st.Done {
-			line += fmt.Sprintf(" | %s", userdbSyncSummary(st.Result))
-		} else {
-			line += fmt.Sprintf(" | mulai %s", st.Started.Format("15:04:05"))
+		fmt.Fprintf(&sb, "Sync grup banyak (%s): %s | mulai %s", cur.Label, state, cur.Started.Format("15:04:05"))
+		if cur.Done {
+			done, failed := 0, 0
+			for _, g := range cur.Groups {
+				if g.Err != nil {
+					failed++
+				} else {
+					done++
+				}
+			}
+			fmt.Fprintf(&sb, " | %d grup ok, %d gagal", done, failed)
 		}
-		if st.Err != nil {
-			line += fmt.Sprintf(" | err: %v", st.Err)
-		}
-		st.mu.Unlock()
-		sb.WriteString(line)
+		cur.mu.Unlock()
+	}
+	if sb.Len() == 0 {
+		return store.ReplyText(ctx, mctx, "Belum ada sync foto berjalan/selesai.")
 	}
 	return store.ReplyText(ctx, mctx, sb.String())
 }
@@ -507,7 +553,7 @@ func userdbStatus(ctx context.Context, mctx *store.MessageContext) error {
 func userdbStats(ctx context.Context, mctx *store.MessageContext) error {
 	users := store.Users()
 	if users == nil {
-		return store.ReplyText(ctx, mctx, "users.db mati.")
+		return store.ReplyText(ctx, mctx, "florian.db mati.")
 	}
 	totalUsers, _ := users.CountUsers(ctx)
 	gdb := store.GroupsFor(mctx.Client)
@@ -575,6 +621,196 @@ func userdbSyncAsyncGroup(client *whatsmeow.Client, origin, target types.JID, la
 	}
 	out := &store.MessageContext{Client: client, Chat: origin}
 	_ = store.SendText(bg, out, msg)
+}
+
+// --- sync semua grup (syncall) + multi-grup ---
+
+type syncAllGroup struct {
+	Chat  types.JID
+	Label string
+}
+
+type syncAllGroupResult struct {
+	Label  string
+	Result userdir.SyncResult
+	Err    error
+}
+
+type userdirSyncAllState struct {
+	Label   string
+	Started time.Time
+	End     time.Time
+	Done    bool
+	Total   int
+	Groups  []syncAllGroupResult
+	mu      sync.Mutex
+}
+
+var (
+	syncAllMu      sync.Mutex
+	syncAllCurrent *userdirSyncAllState
+)
+
+// tryStartSyncAll mengunci satu proses sync-grup-banyak. False bila masih
+// ada yang berjalan. Dipisah supaya bisa diuji tanpa client.
+func tryStartSyncAll(label string, total int) (*userdirSyncAllState, bool) {
+	syncAllMu.Lock()
+	defer syncAllMu.Unlock()
+	if syncAllCurrent != nil {
+		syncAllCurrent.mu.Lock()
+		done := syncAllCurrent.Done
+		syncAllCurrent.mu.Unlock()
+		if !done {
+			return nil, false
+		}
+	}
+	st := &userdirSyncAllState{Label: label, Started: time.Now(), Total: total}
+	syncAllCurrent = st
+	return st, true
+}
+
+// userdbRefreshGroupIndex memperbarui indeks grup permanen dari grup yang
+// sedang diikuti bot. Best-effort; dipakai syncall sebelum membaca daftar.
+func userdbRefreshGroupIndex(ctx context.Context, mctx *store.MessageContext) {
+	gdb := store.GroupsFor(mctx.Client)
+	groups, err := mctx.Client.GetJoinedGroups(ctx)
+	if err != nil || len(groups) == 0 {
+		return
+	}
+	present := make([]string, 0, len(groups))
+	for _, g := range groups {
+		name := g.Name
+		if name == "" {
+			name = "(tanpa nama)"
+		}
+		if _, err := gdb.UpsertGroupID(ctx, g.JID.String(), name); err != nil {
+			logfmt.Warn("userdb: gagal indeks %s: %v\n", g.JID.String(), err)
+		}
+		present = append(present, g.JID.String())
+	}
+	_ = gdb.MarkGroupIDsAbsent(ctx, present)
+}
+
+// userdbResolveGroupIDs mencoba memecah rest jadi daftar ID grup. Ok hanya
+// bila semua token berupa ID grup yang dikenal + masih diikuti bot.
+func userdbResolveGroupIDs(ctx context.Context, mctx *store.MessageContext, rest string) ([]syncAllGroup, bool) {
+	fields := strings.Fields(rest)
+	if len(fields) < 2 {
+		return nil, false
+	}
+	userdbRefreshGroupIndex(ctx, mctx)
+	gdb := store.GroupsFor(mctx.Client)
+	var out []syncAllGroup
+	for _, tok := range fields {
+		tok = strings.Trim(tok, "[]")
+		n, err := strconv.Atoi(tok)
+		if err != nil || n < 1 || n > 9999 {
+			return nil, false
+		}
+		entry, err := gdb.GroupIDBySeq(ctx, n)
+		if err != nil || entry == nil || !entry.Present {
+			return nil, false
+		}
+		chat, err := types.ParseJID(entry.ChatJID)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, syncAllGroup{Chat: chat, Label: fmt.Sprintf("[%03d] %s", n, entry.Name)})
+	}
+	return out, true
+}
+
+// userdbSyncAll menjalankan sync identitas + foto untuk SEMUA grup yang
+// dikenal bot, di background (maks 2 grup paralel). Guard: hanya satu
+// proses sync-grup-banyak dalam satu waktu.
+func userdbSyncAll(ctx context.Context, mctx *store.MessageContext) error {
+	users := store.Users()
+	if users == nil {
+		return store.ReplyText(ctx, mctx, "florian.db mati.")
+	}
+	userdbRefreshGroupIndex(ctx, mctx)
+	gdb := store.GroupsFor(mctx.Client)
+	entries, err := gdb.ListGroupIDs(ctx, true)
+	if err != nil || len(entries) == 0 {
+		return store.ReplyText(ctx, mctx, "Tidak ada grup yang dikenal. Jalankan .listgrup dulu.")
+	}
+	groups := make([]syncAllGroup, 0, len(entries))
+	for _, e := range entries {
+		chat, err := types.ParseJID(e.ChatJID)
+		if err != nil {
+			continue
+		}
+		groups = append(groups, syncAllGroup{Chat: chat, Label: fmt.Sprintf("[%03d] %s", e.Seq, e.Name)})
+	}
+	if len(groups) == 0 {
+		return store.ReplyText(ctx, mctx, "Tidak ada grup yang dikenal. Jalankan .listgrup dulu.")
+	}
+	st, ok := tryStartSyncAll(fmt.Sprintf("syncall (%d grup)", len(groups)), len(groups))
+	if !ok {
+		return store.ReplyText(ctx, mctx, "Sync semua grup sedang berjalan. Cek .userdb status.")
+	}
+	_ = store.ReplyText(ctx, mctx, fmt.Sprintf("Sync semua grup dimulai (%d grup, identitas + foto). Progres: .userdb status", len(groups)))
+	go userdbRunSyncAll(mctx.Client, mctx.Chat, st, groups, true)
+	return nil
+}
+
+// userdbRunSyncAll menjalankan sync per grup (maks 2 paralel), mengumpulkan
+// hasil per grup, lalu mengirim ringkasan ke origin.
+func userdbRunSyncAll(client *whatsmeow.Client, origin types.JID, st *userdirSyncAllState, groups []syncAllGroup, withPhotos bool) {
+	sem := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	for _, g := range groups {
+		wg.Add(1)
+		go func(g syncAllGroup) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			res, err := userdir.Sync(context.Background(), client, store.Users(), store.GroupsFor(client), userdir.SyncOptions{
+				Chat:       g.Chat,
+				WithPhotos: withPhotos,
+				MaxPhotos:  300,
+				PhotoTTL:   7 * 24 * time.Hour,
+				Delay:      350 * time.Millisecond,
+			})
+			st.mu.Lock()
+			st.Groups = append(st.Groups, syncAllGroupResult{Label: g.Label, Result: res, Err: err})
+			st.mu.Unlock()
+		}(g)
+	}
+	wg.Wait()
+	st.mu.Lock()
+	st.Done = true
+	st.End = time.Now()
+	st.mu.Unlock()
+	msg := userdbSyncAllSummary(st)
+	out := &store.MessageContext{Client: client, Chat: origin}
+	_ = store.SendText(context.Background(), out, msg)
+}
+
+// userdbSyncAllSummary merangkum hasil sync-grup-banyak per grup.
+func userdbSyncAllSummary(st *userdirSyncAllState) string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	groups := append([]syncAllGroupResult{}, st.Groups...)
+	sort.Slice(groups, func(i, j int) bool { return groups[i].Label < groups[j].Label })
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("*%s Selesai*\n", st.Label))
+	totalMembers, totalPhotos := 0, 0
+	for _, g := range groups {
+		if g.Err != nil {
+			fmt.Fprintf(&sb, "\n- %s: gagal (%v)", g.Label, g.Err)
+			continue
+		}
+		fmt.Fprintf(&sb, "\n- %s: %d member (%d baru), foto %d/%d/%d, %s",
+			g.Label, g.Result.Members, g.Result.NewUsers,
+			g.Result.PhotosFetched, g.Result.PhotosSkipped, g.Result.PhotosFailed,
+			g.Result.Duration.Round(time.Second).String())
+		totalMembers += g.Result.Members
+		totalPhotos += g.Result.PhotosFetched
+	}
+	fmt.Fprintf(&sb, "\n\nTotal: %d grup, %d member, %d foto, %s",
+		len(groups), totalMembers, totalPhotos, st.End.Sub(st.Started).Round(time.Second).String())
+	return sb.String()
 }
 
 func valueOrDash(s string) string {

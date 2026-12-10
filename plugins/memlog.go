@@ -3,7 +3,7 @@ package plugins
 // memlog.go — command owner `.memlog`: riwayat memori bot (sampel berkala +
 // satu baris per operasi berat) supaya kenaikan beban bisa ditelusuri, bukan
 // ditebak. Perekamnya di internal/memlog, penyimpanannya di
-// internal/store/memlogdb.go (data/memlog.db).
+// internal/store/memlogdb.go (data/florian.db).
 //
 // Pembagian peran:
 //   - .memlog now        → potret instan (heap, cgroup, proses anak, ops aktif)

@@ -49,40 +49,148 @@ func sprIsBotJID(client *whatsmeow.Client, jid types.JID) bool {
 	return store.IsBotJID(client, jid)
 }
 
+// sprResolver memetakan JID target ke JID participant grup dengan SATU kali
+// bangun peta (dari info.Participants) + paling banyak 2 query batch ke
+// florian.db untuk semua token yang belum ter-resolve. Dipakai sprBuildTargets
+// supaya .spr/.sbpr dengan banyak target tidak jadi N query per token.
+type sprResolver struct {
+	info     *types.GroupInfo
+	byUser   map[string]types.JID // kunci: JID.User / PhoneNumber.User / LID.User -> participant JID
+	byLID    map[string]types.JID // kunci: JID.User / LID.User -> participant JID (untuk fallback LID)
+	pending  map[string]bool      // user-string yang belum ketemu di peta
+	resolved map[string]types.JID // user-string -> participant JID (hasil fallback DB)
+	missed   map[string]bool
+	// lookup injeksi untuk test; nil = pakai store beneran.
+	lookupMembers func(ctx context.Context, chatJID string, tokens []string) (map[string]*store.GroupMember, error)
+	lookupUsers   func(ctx context.Context, pns []string) (map[string]*store.UserRecord, error)
+}
+
+func newSPRResolver(info *types.GroupInfo) *sprResolver {
+	r := &sprResolver{
+		info:     info,
+		byUser:   map[string]types.JID{},
+		byLID:    map[string]types.JID{},
+		pending:  map[string]bool{},
+		resolved: map[string]types.JID{},
+		missed:   map[string]bool{},
+	}
+	if info != nil {
+		for _, pt := range info.Participants {
+			// First-match menang (sama seperti scan linear lama).
+			for _, key := range []string{pt.JID.User, pt.PhoneNumber.User, pt.LID.User} {
+				if key != "" {
+					if _, ok := r.byUser[key]; !ok {
+						r.byUser[key] = pt.JID
+					}
+				}
+			}
+			for _, key := range []string{pt.JID.User, pt.LID.User} {
+				if key != "" {
+					if _, ok := r.byLID[key]; !ok {
+						r.byLID[key] = pt.JID
+					}
+				}
+			}
+		}
+	}
+	return r
+}
+
+// canonical memetakan JID ke participant; bila belum ada di peta, catat
+// sebagai pending (diselesaikan belakangan oleh resolvePending, sekali jalan).
+func (r *sprResolver) canonical(jid types.JID) (types.JID, bool) {
+	if jid.IsEmpty() || jid.User == "" {
+		return types.JID{}, false
+	}
+	if c, ok := r.byUser[jid.User]; ok {
+		return c, true
+	}
+	if c, ok := r.resolved[jid.User]; ok {
+		return c, true
+	}
+	if r.missed[jid.User] {
+		return types.JID{}, false
+	}
+	r.pending[jid.User] = true
+	return types.JID{}, false
+}
+
+// resolvePending menyelesaikan semua pending sekaligus: 1 query batch
+// group_members (token -> LID member), lalu 1 query batch users (PN -> LID)
+// untuk yang masih belum ketemu. Hasilnya dipetakan balik ke participant.
+// Fallback ini yang dipakai saat WhatsApp menyembunyikan PhoneNumber dari
+// info.Participants di grup mode LID.
+func (r *sprResolver) resolvePending() {
+	if len(r.pending) == 0 || r.info == nil || r.info.JID.Server != types.GroupServer {
+		return
+	}
+	tokens := make([]string, 0, len(r.pending))
+	for tk := range r.pending {
+		tokens = append(tokens, tk)
+	}
+	ctx := context.Background()
+	chatJID := r.info.JID.String()
+	lookupMembers := r.lookupMembers
+	if lookupMembers == nil {
+		lookupMembers = func(ctx context.Context, chat string, toks []string) (map[string]*store.GroupMember, error) {
+			if gdb := store.GroupsSafe(); gdb != nil {
+				return gdb.FindGroupMembersByTokens(ctx, chat, toks)
+			}
+			return map[string]*store.GroupMember{}, nil
+		}
+	}
+	if members, err := lookupMembers(ctx, chatJID, tokens); err == nil {
+		for tk, m := range members {
+			if m != nil && m.LID != "" {
+				if c, ok := r.byLID[m.LID]; ok {
+					r.resolved[tk] = c
+				}
+			}
+		}
+	}
+	var rest []string
+	for tk := range r.pending {
+		if _, ok := r.resolved[tk]; !ok {
+			rest = append(rest, tk)
+		}
+	}
+	if len(rest) > 0 {
+		lookupUsers := r.lookupUsers
+		if lookupUsers == nil {
+			lookupUsers = func(ctx context.Context, pns []string) (map[string]*store.UserRecord, error) {
+				if udb := store.Users(); udb != nil {
+					return udb.FindUsersByPNs(ctx, pns)
+				}
+				return map[string]*store.UserRecord{}, nil
+			}
+		}
+		if users, err := lookupUsers(ctx, rest); err == nil {
+			for pn, u := range users {
+				if u != nil && u.LID != "" {
+					if c, ok := r.byLID[u.LID]; ok {
+						r.resolved[pn] = c
+					}
+				}
+			}
+		}
+	}
+	for tk := range r.pending {
+		if _, ok := r.resolved[tk]; !ok {
+			r.missed[tk] = true
+		}
+	}
+	r.pending = map[string]bool{}
+}
+
 // sprCanonicalJID memetakan JID ke bentuk participant grup (@lid/@pn sesuai
 // mode grup). False bila bukan member.
 func sprCanonicalJID(info *types.GroupInfo, jid types.JID) (types.JID, bool) {
-	for _, pt := range info.Participants {
-		if store.ParticipantMatchesJID(pt, jid) {
-			return pt.JID, true
-		}
+	r := newSPRResolver(info)
+	if c, ok := r.canonical(jid); ok {
+		return c, true
 	}
-	// Fallback untuk grup mode LID saat WhatsApp menyembunyikan PhoneNumber dari info.Participants:
-	// cocokkan nomor target terhadap catatan identitas lokal (group_members / users.db).
-	if info != nil && info.JID.Server == types.GroupServer && jid.User != "" {
-		ctx := context.Background()
-		var matchedLID string
-		if gdb := store.GroupsSafe(); gdb != nil {
-			if gm, err := gdb.FindGroupMember(ctx, info.JID.String(), jid.User); err == nil && gm != nil && gm.LID != "" {
-				matchedLID = gm.LID
-			}
-		}
-		if matchedLID == "" {
-			if udb := store.Users(); udb != nil {
-				if u, err := udb.FindUserByPN(ctx, jid.User); err == nil && u != nil && u.LID != "" {
-					matchedLID = u.LID
-				}
-			}
-		}
-		if matchedLID != "" {
-			for _, pt := range info.Participants {
-				if pt.JID.User == matchedLID || (!pt.LID.IsEmpty() && pt.LID.User == matchedLID) {
-					return pt.JID, true
-				}
-			}
-		}
-	}
-	return types.JID{}, false
+	r.resolvePending()
+	return r.canonical(jid)
 }
 
 // sprOwnID memilih identitas pengirim mengikuti addressing mode grup
@@ -102,18 +210,30 @@ func sprOwnID(client *whatsmeow.Client, info *types.GroupInfo) (types.JID, bool)
 }
 
 // sprBuildTargets membangun daftar target final dari hasil parse + resolve:
-//   - hasExclude: basis = includes (bila hasInclude) atau semua member,
-//     minus excludes.
+//   - hasExclude/hasAll: basis = includes (bila hasInclude) atau semua
+//     member, minus excludes. -all = semua member; includes yang ikut
+//     disebut bersama -all diabaikan (sudah tercakup semua member).
 //   - selain itu: includes apa adanya.
 //
 // Tiap target dikanonikalisasi ke JID participant, dideduplikasi, dan bot
 // sendiri dibuang. Balikan kedua = jumlah token yang dilewati
 // (bukan member/duplikat/bot); token tak dikenal (fails) dihitung pemanggil.
+//
+// Resolve dilakukan batch: peta participant dibangun sekali, lalu semua
+// token yang belum ketemu diselesaikan dalam paling banyak 2 query DB.
 func sprBuildTargets(client *whatsmeow.Client, info *types.GroupInfo, p sprParsed, includes, excludes []types.JID) ([]types.JID, int) {
-	var targets []types.JID
-	seen := map[string]bool{}
+	return sprBuildTargetsWithResolver(client, info, p, includes, excludes, newSPRResolver(info))
+}
+
+func sprBuildTargetsWithResolver(client *whatsmeow.Client, info *types.GroupInfo, p sprParsed, includes, excludes []types.JID, r *sprResolver) ([]types.JID, int) {
 	skipped := 0
-	add := func(jid types.JID) {
+	canonKey := func(jid types.JID) string {
+		n := jid.ToNonAD()
+		return n.User + "/" + string(n.Server)
+	}
+	// Fase 1: kumpulkan kandidat. Bot/hosted disaring di sini.
+	var cands []types.JID
+	addCand := func(jid types.JID) {
 		if jid.IsEmpty() || sprIsBotJID(client, jid) {
 			skipped++
 			return
@@ -123,47 +243,59 @@ func sprBuildTargets(client *whatsmeow.Client, info *types.GroupInfo, p sprParse
 			skipped++
 			return
 		}
-		c, ok := sprCanonicalJID(info, jid)
-		if !ok {
-			skipped++
-			return
-		}
-		key := c.ToNonAD().User + "/" + string(c.ToNonAD().Server)
-		if seen[key] {
-			skipped++
-			return
-		}
-		seen[key] = true
-		targets = append(targets, c)
+		// Daftarkan sebagai pending supaya resolvePending bisa
+		// menyelesaikannya secara batch (hasil dipakai di fase 2).
+		r.canonical(jid)
+		cands = append(cands, jid)
 	}
-	if p.hasExclude {
-		isExcluded := func(pt types.GroupParticipant) bool {
-			for _, ex := range excludes {
-				if store.ParticipantMatchesJID(pt, ex) {
-					return true
-				}
-			}
-			return false
+	exclKeys := map[string]bool{}
+	if (p.hasExclude || p.hasAll) && !p.hasInclude {
+		// Basis semua member: daftarkan excludes sebagai pending dulu supaya
+		// exclude bentuk PN tetap cocok di grup mode LID, lalu saring.
+		for _, ex := range excludes {
+			r.canonical(ex)
 		}
-		if p.hasInclude {
-			for _, jid := range includes {
-				add(jid)
+		r.resolvePending()
+		for _, ex := range excludes {
+			if c, ok := r.canonical(ex); ok {
+				exclKeys[canonKey(c)] = true
 			}
-		} else {
-			for _, pt := range info.Participants {
-				if sprIsBotJID(client, pt.JID) || isExcluded(pt) {
-					continue
-				}
-				if pt.JID.Server == types.HostedServer || pt.JID.Server == types.HostedLIDServer {
-					continue
-				}
-				add(pt.JID)
+		}
+		for _, pt := range info.Participants {
+			if sprIsBotJID(client, pt.JID) {
+				continue
 			}
+			if pt.JID.Server == types.HostedServer || pt.JID.Server == types.HostedLIDServer {
+				continue
+			}
+			if exclKeys[canonKey(pt.JID)] {
+				continue
+			}
+			cands = append(cands, pt.JID)
 		}
 	} else {
 		for _, jid := range includes {
-			add(jid)
+			addCand(jid)
 		}
+	}
+	// Selesaikan semua pending sekaligus (maks 2 query batch).
+	r.resolvePending()
+	// Fase 2: kanonikalisasi + dedupe + saring non-member.
+	seen := map[string]bool{}
+	var targets []types.JID
+	for _, jid := range cands {
+		c, ok := r.canonical(jid)
+		if !ok {
+			skipped++
+			continue
+		}
+		k := canonKey(c)
+		if seen[k] {
+			skipped++
+			continue
+		}
+		seen[k] = true
+		targets = append(targets, c)
 	}
 	return targets, skipped
 }
@@ -174,17 +306,18 @@ func sprBuildTargets(client *whatsmeow.Client, info *types.GroupInfo, p sprParse
 
 // sprParsed hasil parse RawArgs .spr.
 type sprParsed struct {
-	isDebug    bool
-	hasInclude bool
-	hasExclude bool
-	includes   []string // token target mentah (sesudah -i / posisi default)
-	excludes   []string // token target mentah (sesudah -e)
-	message    string   // pesan asli (sudah tanpa segmen decoy)
-	decoy      string
-	hasDecoy   bool
-	quotedOnly       bool // tak ada token target sama sekali → pakai reply
-	hideDecryptFail  bool // sembunyikan indikator gagal dekripsi di non-target
-	deviceMode       string // "all"/"primary"/"secondary"
+	isDebug         bool
+	hasInclude      bool
+	hasExclude      bool
+	hasAll          bool     // -all: basis = semua member grup
+	includes        []string // token target mentah (sesudah -i / posisi default)
+	excludes        []string // token target mentah (sesudah -e)
+	message         string   // pesan asli (sudah tanpa segmen decoy)
+	decoy           string
+	hasDecoy        bool
+	quotedOnly      bool   // tak ada token target sama sekali → pakai reply
+	hideDecryptFail bool   // sembunyikan indikator gagal dekripsi di non-target
+	deviceMode      string // "all"/"primary"/"secondary"
 }
 
 // sprIsTargetToken true bila token terlihat seperti target: @mention,
@@ -247,6 +380,12 @@ func parseSPRArgs(raw string) sprParsed {
 			i++
 			continue
 		}
+		if t == "-all" {
+			p.hasAll = true
+			consumed++
+			i++
+			continue
+		}
 		if t == "-hide" {
 			p.hideDecryptFail = true
 			consumed++
@@ -298,7 +437,7 @@ func parseSPRArgs(raw string) sprParsed {
 		consumed++
 		i++
 	}
-	if len(p.includes) == 0 && len(p.excludes) == 0 && !p.hasInclude && !p.hasExclude {
+	if len(p.includes) == 0 && len(p.excludes) == 0 && !p.hasInclude && !p.hasExclude && !p.hasAll {
 		p.quotedOnly = true
 	}
 	// Iris pesan dari raw mentah mulai sesudah token terpakai, supaya
@@ -321,6 +460,11 @@ func parseSPRArgs(raw string) sprParsed {
 			break
 		}
 		last := strings.ToLower(fields2[len(fields2)-1])
+		if last == "-all" {
+			p.hasAll = true
+			msgRaw = strings.TrimSpace(strings.TrimSuffix(msgRaw, fields2[len(fields2)-1]))
+			continue
+		}
 		if last == "-hide" {
 			p.hideDecryptFail = true
 			msgRaw = strings.TrimSpace(strings.TrimSuffix(msgRaw, fields2[len(fields2)-1]))

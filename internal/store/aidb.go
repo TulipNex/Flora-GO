@@ -10,9 +10,9 @@ import (
 )
 
 // AIDB membungkus koneksi SQLite khusus untuk histori percakapan AI dan
-// fakta jangka panjang per pengguna. Terpisah dari data/group.db dan
-// data/session.db (whatsmeow) supaya tidak saling mengganggu — file ini
-// sepenuhnya milik fitur AI.
+// fakta jangka panjang per pengguna. Satu file dengan subsistem lain
+// (data/florian.db); terpisah dari data/session.db (whatsmeow) supaya
+// tidak saling mengganggu.
 type AIDB struct {
 	db *sql.DB
 }
@@ -21,13 +21,13 @@ type AIDB struct {
 // lalu dipakai oleh internal/ai lewat store.AI().
 var aiDB *AIDB
 
-// InitAIDB membuka (atau membuat) file data/ai.db beserta tabel yang
+// InitAIDB membuka (atau membuat) file data/florian.db beserta tabel yang
 // dibutuhkan. Dipanggil sekali di main.go sebelum client.Connect(),
 // sejajar dengan InitGroupDB.
 func InitAIDB(path string) error {
 	db, err := openSQLite(path)
 	if err != nil {
-		return fmt.Errorf("gagal membuka ai.db: %w", err)
+		return fmt.Errorf("gagal membuka florian.db: %w", err)
 	}
 
 	schema := `
@@ -40,7 +40,7 @@ func InitAIDB(path string) error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_ai_history_session ON ai_history(session_key, id);
 	`
-	if err := applySchema(db, "ai.db", schema, nil, aiSchemaVersion); err != nil {
+	if err := applySchema(db, "florian.db", schema, nil, florianSchemaVersion); err != nil {
 		return err
 	}
 

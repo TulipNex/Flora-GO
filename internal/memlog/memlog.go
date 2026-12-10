@@ -37,7 +37,7 @@ const (
 	defaultSampleSeconds = 60
 	minSampleSeconds     = 15
 	defaultBurstSeconds  = 5
-	defaultRetentionDays = 7
+	defaultRetentionDays = 3
 	maxRetentionDays     = 90
 
 	// ringSize menentukan berapa sampel terakhir disimpan di memori untuk

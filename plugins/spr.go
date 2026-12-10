@@ -38,7 +38,7 @@ func init() {
 func RegisterSPR(r *Registry) {
 	r.Register(Command{
 		Name:        "spr",
-		Description: "Kirim private reply grup per-target (owner). .spr @target <pesan> [| <decoy>]",
+		Description: "Kirim private reply grup per-target (owner). .spr @target <pesan> [| <decoy>] atau -all",
 		Category:    CategoryOwner,
 		Handler:     handleSPR,
 	})
@@ -46,11 +46,14 @@ func RegisterSPR(r *Registry) {
 
 // Batas dan perilaku SPR.
 const (
-	// sprMaxTargets membatasi jumlah target per command. Tiap target =
-	// satu pengiriman grup dengan rotasi sender key sendiri, berurutan —
-	// tanpa batas, grup besar bisa kena rate-limit / ban.
+	// sprMaxTargets adalah ukuran SATU chunk kirim, bukan batas total
+	// target per command. Satu perintah SPR = satu kirim selektif ke grup
+	// (sprSendPrivate) + satu entri retry; karena itu target di atas
+	// batas ini otomatis dipecah jadi beberapa chunk (tiap chunk message
+	// ID + entri retry sendiri). Tanpa pemecahan, satu kirim ke grup
+	// besar (700-1000 member) bisa kena rate-limit / ban.
 	sprMaxTargets = 300
-	// sprSendDelay jeda antar pengiriman per-target (lihat alasan di atas).
+	// sprSendDelay jeda antar chunk kirim.
 	sprSendDelay = 400 * time.Millisecond
 	// sprEntryTTL umur entri decoy/retry. Retry WhatsApp normalnya masuk
 	// dalam hitungan detik/menit; 24 jam batas aman sebelum map dibersihkan.
@@ -703,9 +706,16 @@ const sprUsage = "*SPR - Send Private Reply*\n" +
 	"Format : .spr <id> -i <nomor1> -e <nomor2> <pesan>\n" +
 	"Output : satu bubble ke target terpilih\n" +
 	"\n" +
+	"`Semua`\n" +
+	"Format : .spr <id> -all <pesan>\n" +
+	"Output : semua member grup (tanpa kecuali)\n" +
+	"\n" +
+	"Format : .spr <id> -all -e <nomor> <pesan>\n" +
+	"Output : semua member kecuali nomor itu\n" +
+	"\n" +
 	"```\n" +
 	"Target : nomor HP → @me\n" +
-	"Maks   : 300\n" +
+	"Maks   : 300/kirim, otomatis di-chunk\n" +
 	"```\n" +
 	"\n" +
 	"`Debug`\n" +
@@ -765,7 +775,7 @@ func handleSPR(ctx context.Context, mctx *store.MessageContext) error {
 			}
 		}
 	}
-	if len(includes) == 0 && !p.hasExclude {
+	if len(includes) == 0 && !p.hasExclude && !p.hasAll {
 		detail := ""
 		if len(failInc) > 0 {
 			detail = " Target tak dikenal: " + strings.Join(failInc, " ")
@@ -785,13 +795,13 @@ func handleSPR(ctx context.Context, mctx *store.MessageContext) error {
 	if len(targets) == 0 {
 		return store.ReplyText(ctx, mctx, "Tak ada target valid (mungkin bukan member grup atau hanya bot).")
 	}
-	if len(targets) > sprMaxTargets {
-		return store.ReplyText(ctx, mctx, fmt.Sprintf("Maksimal %d target per command (diminta %d). Bagi jadi beberapa perintah.", sprMaxTargets, len(targets)))
-	}
+	// Target di atas sprMaxTargets TIDAK ditolak: dipecah jadi chunk-chunk
+	// (tiap chunk satu kirim + satu entri retry) di goroutine bawah.
 
 	// ownID mengikuti addressing mode grup (cermin logika SendMessage).
-	ownID, ok := sprOwnID(mctx.Client, info)
-	if !ok {
+	// Cek kesiapan identitas di sini; pengiriman ulang dihitung sendiri
+	// oleh sprSendPrivate per chunk.
+	if _, ok := sprOwnID(mctx.Client, info); !ok {
 		return store.ReplyText(ctx, mctx, "Identitas bot belum siap, coba lagi sebentar.")
 	}
 
@@ -814,33 +824,47 @@ func handleSPR(ctx context.Context, mctx *store.MessageContext) error {
 		}
 	}
 
-	// Kirim satu bubble bersama ke semua target: reset kunci dulu, kirim sekali,
-	// lalu reset lagi segera agar jendela kunci menyusut.
-	targetUsers := sprRememberTargetUsers(info, targets)
+	// Kirim per chunk (maks sprMaxTargets target per chunk): tiap chunk
+	// satu bubble + satu entri retry (ID pesan baru), berurutan dengan
+	// jeda sprSendDelay antar chunk. Chunk yang gagal tidak menggagalkan
+	// chunk lain; kegagalan dilaporkan di akhir.
+	chunks := sprChunkTargets(targets, sprMaxTargets)
 	origin := mctx.Chat
-	_ = store.ReplyText(ctx, mctx, fmt.Sprintf("SPR dimulai: %d target.", len(targets)))
+	_ = store.ReplyText(ctx, mctx, fmt.Sprintf("SPR dimulai: %d target dalam %d kirim.", len(targets), len(chunks)))
 
-	go func(mctx *store.MessageContext, chat types.JID, info *types.GroupInfo, p sprParsed, targets []types.JID, targetUsers map[string]bool, ownID types.JID, realMsg, decoyMsg *waE2E.Message) {
+	go func(mctx *store.MessageContext, chat types.JID, info *types.GroupInfo, p sprParsed, targets []types.JID, chunks [][]types.JID, realMsg, decoyMsg *waE2E.Message) {
 		bg := context.Background()
 		client := mctx.Client
-		// Jalur kirim yang sama dipakai hook balasan privat mode "hide"
-		// (sprSendPrivate); targetUsers/ownID di atas kini dihitung ulang
-		// di dalam helper dari info+targets yang sama.
-		_, sendErr := sprSendPrivate(bg, client, info, chat, "", targets, realMsg, decoyMsg, p.hasDecoy, p.hideDecryptFail, p.deviceMode)
-		ok := sendErr == nil
-		var failMsg string
-		if sendErr != nil {
-			failMsg = sendErr.Error()
-		} else {
+		sentTargets, failedTargets := 0, 0
+		var firstErr error
+		for i, ch := range chunks {
+			if i > 0 {
+				time.Sleep(sprSendDelay)
+			}
+			// Jalur kirim yang sama dipakai hook balasan privat mode "hide"
+			// (sprSendPrivate): ID kosong = message ID baru per chunk.
+			if _, err := sprSendPrivate(bg, client, info, chat, "", ch, realMsg, decoyMsg, p.hasDecoy, p.hideDecryptFail, p.deviceMode); err != nil {
+				failedTargets += len(ch)
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			sentTargets += len(ch)
+		}
+		if sentTargets > 0 {
 			store.LogOutgoing(mctx, "spr", p.message)
 		}
 
-		msg := ""
-		if !ok {
-			msg = fmt.Sprintf("SPR gagal: %s", failMsg)
-		} else {
+		var msg string
+		switch {
+		case sentTargets == 0:
+			msg = fmt.Sprintf("SPR gagal: %s", firstErr)
+		case failedTargets > 0:
+			msg = fmt.Sprintf("SPR terkirim ke %d dari %d target (%d kirim). %d target gagal: %s.", sentTargets, len(targets), len(chunks), failedTargets, firstErr)
+		default:
 			var sb strings.Builder
-			fmt.Fprintf(&sb, "SPR terkirim ke %d target", len(targets))
+			fmt.Fprintf(&sb, "SPR terkirim ke %d target (%d kirim)", sentTargets, len(chunks))
 			if p.hasDecoy {
 				sb.WriteString(" (mode decoy on)")
 			} else {
@@ -854,9 +878,27 @@ func handleSPR(ctx context.Context, mctx *store.MessageContext) error {
 		}
 		out := &store.MessageContext{Client: client, Chat: origin}
 		_ = store.SendText(bg, out, msg)
-	}(mctx, chat, info, p, targets, targetUsers, ownID, realMsg, decoyMsg)
+	}(mctx, chat, info, p, targets, chunks, realMsg, decoyMsg)
 
 	return nil
+}
+
+// sprChunkTargets memecah daftar target jadi chunk-chunk sebesar size
+// (chunk terakhir boleh lebih kecil, urutan dipertahankan). size <= 0
+// → satu chunk utuh.
+func sprChunkTargets(targets []types.JID, size int) [][]types.JID {
+	if len(targets) == 0 {
+		return nil
+	}
+	if size <= 0 || size >= len(targets) {
+		return [][]types.JID{targets}
+	}
+	chunks := make([][]types.JID, 0, (len(targets)+size-1)/size)
+	for len(targets) > size {
+		chunks = append(chunks, targets[:size])
+		targets = targets[size:]
+	}
+	return append(chunks, targets)
 }
 
 // sprReplyDebug menjawab ".spr debug": info teknis grup + status SPR.
@@ -896,7 +938,7 @@ func sprReplyDebug(ctx context.Context, mctx *store.MessageContext, chat types.J
 	if mctx.Client.Store.ID != nil {
 		botID = mctx.Client.Store.ID.String()
 	}
-	out := fmt.Sprintf("SPR debug grup %s:\n- addressing: %s\n- member: %d (@lid: %d)\n- bot PN: %s\n- bot LID: %s\n- retry-hook: %s\n- entri SPR aktif: %d\n- rotasi: sender key baru per target (maks %d target)",
+	out := fmt.Sprintf("SPR debug grup %s:\n- addressing: %s\n- member: %d (@lid: %d)\n- bot PN: %s\n- bot LID: %s\n- retry-hook: %s\n- entri SPR aktif: %d\n- rotasi: sender key baru per kirim (chunk maks %d target, -all didukung)",
 		chat.User, mode, len(info.Participants), lidCount, botID, botLID, hook, active, sprMaxTargets)
 	return store.ReplyText(ctx, mctx, out)
 }

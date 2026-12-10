@@ -25,7 +25,7 @@ func TestConfigFromEnv(t *testing.T) {
 	t.Setenv("MEMLOG_BURST_SECONDS", "")
 	t.Setenv("MEMLOG_RETENTION_DAYS", "")
 	cfg, on := configFromEnv()
-	if !on || cfg.sample != 60*time.Second || cfg.burst != 5*time.Second || cfg.retention != 7*24*time.Hour {
+	if !on || cfg.sample != 60*time.Second || cfg.burst != 5*time.Second || cfg.retention != 3*24*time.Hour {
 		t.Fatalf("default = %+v on=%v", cfg, on)
 	}
 

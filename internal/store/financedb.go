@@ -1,11 +1,11 @@
 package store
 
-// File ini menyimpan KEUANGAN Flora di SQLite lokal (data/finance.db),
+// File ini menyimpan KEUANGAN Flora di SQLite lokal (data/florian.db),
 // menggantikan Google Sheet + Apps Script + Drive sepenuhnya (keputusan
 // owner: mulai nol, tanpa mirror, tanpa kolom bukti, tanpa nomor tersimpan).
 //
-// Desain disalin dari pola groupdb.go: file sendiri (backup/retensi
-// mandiri), WAL + busy_timeout, CREATE TABLE IF NOT EXISTS, instance
+// Desain disalin dari pola groupdb.go: kini satu file gabungan
+// (data/florian.db), WAL + busy_timeout, CREATE TABLE IF NOT EXISTS, instance
 // global lewat Finance(), init sekali di main.go.
 //
 // Skema:
@@ -45,12 +45,12 @@ type FinanceDB struct {
 // financeDB adalah instance global, diisi sekali lewat InitFinanceDB.
 var financeDB *FinanceDB
 
-// InitFinanceDB membuka (atau membuat) data/finance.db beserta tabel +
+// InitFinanceDB membuka (atau membuat) data/florian.db beserta tabel +
 // indeks. Dipanggil sekali di main.go (setelah InitGroupDB).
 func InitFinanceDB(path string) error {
 	db, err := openSQLite(path)
 	if err != nil {
-		return fmt.Errorf("gagal membuka finance.db: %w", err)
+		return fmt.Errorf("gagal membuka florian.db: %w", err)
 	}
 	schema := `
 	CREATE TABLE IF NOT EXISTS keuangan (
@@ -89,7 +89,7 @@ func InitFinanceDB(path string) error {
 		`ALTER TABLE keuangan ADD COLUMN saldo_rekening INTEGER NULL`,
 		`ALTER TABLE keuangan ADD COLUMN saldo INTEGER NULL`,
 	}
-	if err := applySchema(db, "finance.db", schema, alters, financeSchemaVersion); err != nil {
+	if err := applySchema(db, "florian.db", schema, alters, florianSchemaVersion); err != nil {
 		return err
 	}
 	if err := reorderKeuanganTable(db); err != nil {

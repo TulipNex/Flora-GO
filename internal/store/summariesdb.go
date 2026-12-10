@@ -1,7 +1,7 @@
 package store
 
 // File ini menyimpan RINGKASAN SESI Flora (histori yang dipadatkan setelah
-// idle) di data/ai.db, reuse koneksi aiDB — pola InitFactsDB. Maksimal 4
+// idle) di data/florian.db, reuse koneksi aiDB — pola InitFactsDB. Maksimal 4
 // ringkasan per kunci sesi (FIFO: ringkasan ke-5 menghapus yang tertua),
 // masing-masing ≤1000 karakter, dipakai sebagai konteks pengganti riwayat
 // utuh yang sudah dikosongkan.

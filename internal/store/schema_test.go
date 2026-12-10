@@ -40,7 +40,7 @@ func TestApplySchemaVersioning(t *testing.T) {
 }
 
 // TestInitAIDBLegacyUpgrade meniru ai_db lama (user_version=0, tanpa ALTER)
-// yang sudah berisi data: setelah InitAIDB, versi naik ke aiSchemaVersion dan
+// yang sudah berisi data: setelah InitAIDB, versi naik ke florianSchemaVersion dan
 // baris lama TETAP utuh (CREATE ... IF NOT EXISTS tidak menghapus data).
 func TestInitAIDBLegacyUpgrade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ai.db")
@@ -72,8 +72,8 @@ func TestInitAIDBLegacyUpgrade(t *testing.T) {
 	}
 	defer AI().Close()
 
-	if v, _ := schemaVersion(AI().db); v != aiSchemaVersion {
-		t.Fatalf("user_version = %d, mau %d", v, aiSchemaVersion)
+	if v, _ := schemaVersion(AI().db); v != florianSchemaVersion {
+		t.Fatalf("user_version = %d, mau %d", v, florianSchemaVersion)
 	}
 	var content string
 	if err := AI().db.QueryRow(`SELECT content FROM ai_history WHERE session_key = 'k'`).Scan(&content); err != nil {

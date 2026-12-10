@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"sync"
 	"time"
 
 	"wabot-go/internal/external"
@@ -26,6 +27,10 @@ type SyncOptions struct {
 	ForcePhoto bool
 	PhotoTTL   time.Duration
 	Delay      time.Duration
+	// PhotoWorkers = jumlah worker paralel untuk ambil foto (0 = 4).
+	// Delay dipakai sebagai jeda minimum antar panggilan info foto
+	// (dibagi semua worker), bukan jeda per worker.
+	PhotoWorkers int
 }
 
 // SyncResult adalah ringkasan hasil sync.
@@ -46,10 +51,10 @@ func Sync(ctx context.Context, client *whatsmeow.Client, users *store.UsersDB, g
 	start := time.Now()
 	res := SyncResult{}
 	if users == nil {
-		return res, fmt.Errorf("users.db mati")
+		return res, fmt.Errorf("florian.db mati")
 	}
 	if gdb == nil {
-		return res, fmt.Errorf("group.db mati")
+		return res, fmt.Errorf("florian.db mati")
 	}
 	if client == nil {
 		return res, fmt.Errorf("client nil")
@@ -80,10 +85,39 @@ func Sync(ctx context.Context, client *whatsmeow.Client, users *store.UsersDB, g
 	items := make([]item, 0, len(info.Participants))
 	identities := make([]store.UserIdentity, 0, len(info.Participants))
 
+	// Muat pushname yang sudah tersimpan (satu query batch) supaya peserta
+	// yang sudah dikenal tidak perlu dibaca dari contacts lagi. Catatan:
+	// pushname di DB menang atas contacts — perubahan pushname di WhatsApp
+	// baru terambil untuk user yang belum ada di DB (atau via sync per user,
+	// yang selalu baca contacts).
+	idents := make([]store.UserIdentity, 0, len(info.Participants))
+	keys := make([]string, 0, len(info.Participants)*3)
 	for _, pt := range info.Participants {
 		ident := participantIdentity(pt)
-		// Lengkapi pushname dari contacts (best-effort).
-		if push := contactPushName(client, ctx, ident); push != "" {
+		idents = append(idents, ident)
+		for _, k := range []string{ident.LID, ident.PN, ident.JID} {
+			if k != "" {
+				keys = append(keys, k)
+			}
+		}
+	}
+	dbPush := map[string]string{}
+	if len(keys) > 0 {
+		if recs, err := users.FindUsersByKeys(ctx, keys); err == nil {
+			for k, r := range recs {
+				if r != nil && r.PushName != "" {
+					dbPush[k] = r.PushName
+				}
+			}
+		}
+	}
+
+	for i, pt := range info.Participants {
+		ident := idents[i]
+		// Pushname: DB dulu, baru contacts (best-effort), terakhir DisplayName.
+		if pn := dbPushName(dbPush, ident); pn != "" {
+			ident.PushName = pn
+		} else if push := contactPushName(client, ctx, ident); push != "" {
 			ident.PushName = push
 		}
 		if ident.PushName == "" && pt.DisplayName != "" {
@@ -206,23 +240,86 @@ func contactPushName(client *whatsmeow.Client, ctx context.Context, ident store.
 	return ""
 }
 
-func findExistingUser(users *store.UsersDB, ctx context.Context, ident store.UserIdentity) *store.UserRecord {
-	if ident.LID != "" {
-		if r, err := users.FindUserByLID(ctx, ident.LID); err == nil && r != nil {
-			return r
+// dbPushName mengambil pushname tersimpan untuk satu identitas (cocokkan
+// LID, lalu PN, lalu JID). "" bila belum ada di DB.
+func dbPushName(m map[string]string, ident store.UserIdentity) string {
+	for _, k := range []string{ident.LID, ident.PN, ident.JID} {
+		if k != "" {
+			if v, ok := m[k]; ok {
+				return v
+			}
 		}
 	}
-	if ident.PN != "" {
-		if r, err := users.FindUserByPN(ctx, ident.PN); err == nil && r != nil {
-			return r
+	return ""
+}
+
+// photoJob adalah satu percobaan ambil foto.
+type photoJob struct {
+	m   store.GroupMember
+	u   *store.UserRecord
+	jid types.JID
+}
+
+// photoPacer menjaga jeda minimum antar panggilan GetProfilePictureInfo,
+// dipakai bersama semua worker supaya N worker tidak jadi N kali laju.
+// Download CDN-nya sendiri tidak dijeda (paralel penuh).
+type photoPacer struct {
+	mu   sync.Mutex
+	last time.Time
+	gap  time.Duration
+}
+
+func (p *photoPacer) wait(ctx context.Context) {
+	p.mu.Lock()
+	d := time.Until(p.last.Add(p.gap))
+	if d > 0 {
+		p.last = p.last.Add(p.gap)
+		p.mu.Unlock()
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
 		}
+		return
 	}
-	if ident.JID != "" {
-		if r, err := users.FindUserByJID(ctx, ident.JID); err == nil && r != nil {
-			return r
+	p.last = time.Now()
+	p.mu.Unlock()
+}
+
+// buildPhotoJobs menyiapkan daftar percobaan foto (murni, tanpa I/O):
+// urutkan member, terapkan TTL skip + batas MaxPhotos. Member yang user-nya
+// tidak ketemu atau tanpa JID dilewati tanpa memakai slot.
+func buildPhotoJobs(members []store.GroupMember, byID map[int64]*store.UserRecord, opt SyncOptions, now int64) (jobs []photoJob, skipped int) {
+	count := 0
+	for _, m := range members {
+		if count >= opt.MaxPhotos {
+			break
 		}
+		u, ok := byID[m.UserID]
+		if !ok || u == nil {
+			continue
+		}
+		// TTL skip.
+		if !opt.ForcePhoto && u.PPStatus == "ok" && u.PPAt > 0 && now-u.PPAt < int64(opt.PhotoTTL.Seconds()) {
+			skipped++
+			continue
+		}
+		jid := types.JID{}
+		if m.LID != "" {
+			jid = types.NewJID(m.LID, types.HiddenUserServer)
+		} else if m.PN != "" {
+			jid = types.NewJID(m.PN, types.DefaultUserServer)
+		} else if m.JID != "" {
+			if parsed, err := types.ParseJID(m.JID); err == nil {
+				jid = parsed
+			}
+		}
+		if jid.IsEmpty() {
+			continue
+		}
+		count++
+		jobs = append(jobs, photoJob{m: m, u: u, jid: jid})
 	}
-	return nil
+	return jobs, skipped
 }
 
 func syncPhotos(ctx context.Context, client *whatsmeow.Client, users *store.UsersDB, gdb *store.GroupDB, opt SyncOptions, now int64) (int, int, int) {
@@ -239,110 +336,124 @@ func syncPhotos(ctx context.Context, client *whatsmeow.Client, users *store.User
 		}
 		return members[i].LID < members[j].LID
 	})
-
-	count := 0
+	// Muat semua user sekaligus (satu query), bukan GetUser per member.
+	ids := make([]int64, 0, len(members))
 	for _, m := range members {
-		if count >= opt.MaxPhotos {
-			break
+		ids = append(ids, m.UserID)
+	}
+	byID := map[int64]*store.UserRecord{}
+	if len(ids) > 0 {
+		if loaded, err := users.GetUsersByIDs(ctx, ids); err == nil {
+			byID = loaded
+		} else {
+			logfmt.Warn("userdir: gagal batch muat user untuk foto: %v\n", err)
 		}
-		u, err := users.GetUser(ctx, m.UserID)
-		if err != nil {
-			continue
-		}
-		// TTL skip.
-		if !opt.ForcePhoto && u.PPStatus == "ok" && u.PPAt > 0 && now-u.PPAt < int64(opt.PhotoTTL.Seconds()) {
-			skipped++
-			continue
-		}
-
-		// Tentukan JID untuk fetch.
-		jid := types.JID{}
-		if m.LID != "" {
-			jid = types.NewJID(m.LID, types.HiddenUserServer)
-		} else if m.PN != "" {
-			jid = types.NewJID(m.PN, types.DefaultUserServer)
-		} else if m.JID != "" {
-			if p, err := types.ParseJID(m.JID); err == nil {
-				jid = p
+	}
+	jobs, skipped := buildPhotoJobs(members, byID, opt, now)
+	if len(jobs) == 0 {
+		return fetched, skipped, failed
+	}
+	workers := opt.PhotoWorkers
+	if workers <= 0 {
+		workers = 4
+	}
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+	pacer := &photoPacer{gap: opt.Delay}
+	jobCh := make(chan photoJob)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobCh {
+				f, sk, fa := fetchOnePhoto(ctx, client, users, job, pacer, now)
+				mu.Lock()
+				fetched += f
+				skipped += sk
+				failed += fa
+				mu.Unlock()
 			}
+		}()
+	}
+	for _, job := range jobs {
+		select {
+		case jobCh <- job:
+		case <-ctx.Done():
+			close(jobCh)
+			wg.Wait()
+			return fetched, skipped, failed
 		}
-		if jid.IsEmpty() {
-			continue
-		}
+	}
+	close(jobCh)
+	wg.Wait()
+	return fetched, skipped, failed
+}
 
-		count++
-		info, err := client.GetProfilePictureInfo(ctx, jid, &whatsmeow.GetProfilePictureParams{ExistingID: u.PPID})
-		if err != nil {
-			if err == whatsmeow.ErrProfilePictureNotSet {
-				_ = users.SetUserPhoto(ctx, u.ID, "none", "", "", "", 0, now)
-				if u.PPPath != "" {
-					_ = removeFile(u.PPPath)
-				}
-			} else if err == whatsmeow.ErrProfilePictureUnauthorized {
-				_ = users.SetUserPhoto(ctx, u.ID, "hidden", "", "", "", 0, now)
-			} else {
-				_ = users.SetUserPhoto(ctx, u.ID, "error", u.PPID, u.PPSha, u.PPPath, u.PPBytes, now)
-				logfmt.Warn("userdir: pp %s gagal: %v\n", jid.String(), err)
-			}
-			failed++
-			time.Sleep(opt.Delay)
-			continue
-		}
-		if info == nil {
-			// Tidak berubah.
-			_ = users.SetUserPhoto(ctx, u.ID, u.PPStatus, u.PPID, u.PPSha, u.PPPath, u.PPBytes, now)
-			skipped++
-			time.Sleep(opt.Delay)
-			continue
-		}
-		if info.URL == "" {
-			_ = users.SetUserPhoto(ctx, u.ID, "none", info.ID, "", "", 0, now)
+// fetchOnePhoto menjalankan satu percobaan ambil foto: info PP (dijeda
+// pacer), unduh, normalisasi, tulis atomik, simpan metadata. Balikan
+// (fetched, skipped, failed) masing-masing 0/1.
+func fetchOnePhoto(ctx context.Context, client *whatsmeow.Client, users *store.UsersDB, job photoJob, pacer *photoPacer, now int64) (int, int, int) {
+	u := job.u
+	jid := job.jid
+	pacer.wait(ctx)
+	info, err := client.GetProfilePictureInfo(ctx, jid, &whatsmeow.GetProfilePictureParams{ExistingID: u.PPID})
+	if err != nil {
+		if err == whatsmeow.ErrProfilePictureNotSet {
+			_ = users.SetUserPhoto(ctx, u.ID, "none", "", "", "", 0, now)
 			if u.PPPath != "" {
 				_ = removeFile(u.PPPath)
 			}
-			skipped++
-			time.Sleep(opt.Delay)
-			continue
+		} else if err == whatsmeow.ErrProfilePictureUnauthorized {
+			_ = users.SetUserPhoto(ctx, u.ID, "hidden", "", "", "", 0, now)
+		} else {
+			_ = users.SetUserPhoto(ctx, u.ID, "error", u.PPID, u.PPSha, u.PPPath, u.PPBytes, now)
+			logfmt.Warn("userdir: pp %s gagal: %v\n", jid.String(), err)
 		}
-
-		data, err := external.DownloadBytes(ctx, info.URL)
-		if err != nil {
-			data, err = external.DownloadBytesIPv4(ctx, info.URL)
-		}
-		if err != nil || len(data) == 0 || len(data) > 8<<20 {
-			_ = users.SetUserPhoto(ctx, u.ID, "error", info.ID, u.PPSha, u.PPPath, u.PPBytes, now)
-			failed++
-			logfmt.Warn("userdir: unduh pp %s gagal: %v\n", jid.String(), err)
-			time.Sleep(opt.Delay)
-			continue
-		}
-		normalized := messaging.HeaderJPEG(data, 640, 85)
-		if len(normalized) == 0 {
-			_ = users.SetUserPhoto(ctx, u.ID, "error", info.ID, u.PPSha, u.PPPath, u.PPBytes, now)
-			failed++
-			time.Sleep(opt.Delay)
-			continue
-		}
-		sha := sha256Hex(normalized)
-		path := "data/pp/" + sha + ".jpg"
-		if err := writeFileAtomic(path, normalized); err != nil {
-			failed++
-			logfmt.Warn("userdir: tulis pp %s gagal: %v\n", jid.String(), err)
-			time.Sleep(opt.Delay)
-			continue
-		}
-		if u.PPSha != "" && u.PPSha != sha && u.PPPath != "" {
+		return 0, 0, 1
+	}
+	if info == nil {
+		// Tidak berubah.
+		_ = users.SetUserPhoto(ctx, u.ID, u.PPStatus, u.PPID, u.PPSha, u.PPPath, u.PPBytes, now)
+		return 0, 1, 0
+	}
+	if info.URL == "" {
+		_ = users.SetUserPhoto(ctx, u.ID, "none", info.ID, "", "", 0, now)
+		if u.PPPath != "" {
 			_ = removeFile(u.PPPath)
 		}
-		if err := users.SetUserPhoto(ctx, u.ID, "ok", info.ID, sha, path, len(normalized), now); err != nil {
-			failed++
-			logfmt.Warn("userdir: simpan metadata pp %s gagal: %v\n", jid.String(), err)
-		} else {
-			fetched++
-		}
-		time.Sleep(opt.Delay)
+		return 0, 1, 0
 	}
-	return fetched, skipped, failed
+	data, err := external.DownloadBytes(ctx, info.URL)
+	if err != nil {
+		data, err = external.DownloadBytesIPv4(ctx, info.URL)
+	}
+	if err != nil || len(data) == 0 || len(data) > 8<<20 {
+		_ = users.SetUserPhoto(ctx, u.ID, "error", info.ID, u.PPSha, u.PPPath, u.PPBytes, now)
+		logfmt.Warn("userdir: unduh pp %s gagal: %v\n", jid.String(), err)
+		return 0, 0, 1
+	}
+	normalized := messaging.HeaderJPEG(data, 640, 85)
+	if len(normalized) == 0 {
+		_ = users.SetUserPhoto(ctx, u.ID, "error", info.ID, u.PPSha, u.PPPath, u.PPBytes, now)
+		return 0, 0, 1
+	}
+	sha := sha256Hex(normalized)
+	path := "data/pp/" + sha + ".jpg"
+	if err := writeFileAtomic(path, normalized); err != nil {
+		logfmt.Warn("userdir: tulis pp %s gagal: %v\n", jid.String(), err)
+		return 0, 0, 1
+	}
+	if u.PPSha != "" && u.PPSha != sha && u.PPPath != "" {
+		_ = removeFile(u.PPPath)
+	}
+	if err := users.SetUserPhoto(ctx, u.ID, "ok", info.ID, sha, path, len(normalized), now); err != nil {
+		logfmt.Warn("userdir: simpan metadata pp %s gagal: %v\n", jid.String(), err)
+		return 0, 0, 1
+	}
+	return 1, 0, 0
 }
 
 // --- helpers kecil ---
@@ -357,11 +468,26 @@ func writeFileAtomic(path string, data []byte) error {
 	if err := ensureDir("data/pp"); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
+	// Tmp unik per panggilan: worker paralel bisa menulis sha yang sama.
+	f, err := os.CreateTemp("data/pp", ".pp-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func removeFile(path string) error {

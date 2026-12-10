@@ -6,7 +6,7 @@ import (
 )
 
 // InitAISettingsDB membuat tabel ai_settings di database yang sama dengan
-// ai_history & user_facts (data/ai.db). Sama seperti InitFactsDB, sengaja
+// ai_history & user_facts (data/florian.db). Sama seperti InitFactsDB, sengaja
 // reuse aiDB yang sudah diinisialisasi lewat InitAIDB, tidak membuka
 // koneksi baru.
 //

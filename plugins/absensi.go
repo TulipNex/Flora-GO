@@ -91,7 +91,7 @@ func handleAbsen(ctx context.Context, mctx *store.MessageContext) error {
 		return store.ReplyText(ctx, mctx, "Command ini hanya bisa dipakai di dalam grup.")
 	}
 	if store.Absensi() == nil {
-		return store.ReplyText(ctx, mctx, "Gagal: fitur absensi mati (absensi.db tidak terbuka).")
+		return store.ReplyText(ctx, mctx, "Gagal: fitur absensi mati (florian.db tidak terbuka).")
 	}
 	sub := ""
 	if len(mctx.Args) > 0 {

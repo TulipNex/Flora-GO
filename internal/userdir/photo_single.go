@@ -17,7 +17,7 @@ import (
 // Mengembalikan status akhir ("ok","none","hidden","skipped","error").
 func RefreshPhoto(ctx context.Context, client *whatsmeow.Client, users *store.UsersDB, u *store.UserRecord, jid types.JID, force bool) (string, error) {
 	if users == nil || u == nil {
-		return "error", fmt.Errorf("users.db mati")
+		return "error", fmt.Errorf("florian.db mati")
 	}
 	now := time.Now().Unix()
 	if !force && u.PPStatus == "ok" && u.PPAt > 0 && now-u.PPAt < int64((7*24*time.Hour).Seconds()) {

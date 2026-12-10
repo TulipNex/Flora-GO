@@ -11,7 +11,7 @@ import (
 // IsAntilinkOn true kalau antilink aktif untuk grup ini (default mati).
 func (g *GroupDB) IsAntilinkOn(ctx context.Context, chatJID string) (bool, error) {
 	var val int
-	err := g.db.QueryRowContext(ctx, `SELECT antilink FROM group_moderation WHERE chat_jid = ?`, chatJID).Scan(&val)
+	err := g.db.QueryRowContext(ctx, `SELECT antilink FROM group_config WHERE chat_jid = ?`, chatJID).Scan(&val)
 	if err != nil {
 		// Baris belum ada = belum pernah di-set = mati, bukan error.
 		if isNoRowsError(err) {
@@ -29,24 +29,19 @@ func (g *GroupDB) SetAntilink(ctx context.Context, chatJID string, on bool) erro
 		val = 1
 	}
 	_, err := g.db.ExecContext(ctx, `
-		INSERT INTO group_moderation (chat_jid, antilink) VALUES (?, ?)
+		INSERT INTO group_config (chat_jid, antilink) VALUES (?, ?)
 		ON CONFLICT(chat_jid) DO UPDATE SET antilink = excluded.antilink, updated_at = strftime('%s','now')
 	`, chatJID, val)
 	return err
 }
 
 // IsAntistatusOn true kalau auto-hapus status grup orang aktif untuk grup
-// ini (default mati). Kolom antistatus dibuat via migrasi di groupdb.go
-// (database lama tidak punya kolom ini — SELECT gagal = anggap mati,
-// JANGAN error supaya bot lama tetap jalan).
+// ini (default mati).
 func (g *GroupDB) IsAntistatusOn(ctx context.Context, chatJID string) (bool, error) {
 	var val int
-	err := g.db.QueryRowContext(ctx, `SELECT antistatus FROM group_moderation WHERE chat_jid = ?`, chatJID).Scan(&val)
+	err := g.db.QueryRowContext(ctx, `SELECT antistatus FROM group_config WHERE chat_jid = ?`, chatJID).Scan(&val)
 	if err != nil {
 		if isNoRowsError(err) {
-			return false, nil
-		}
-		if isNoSuchColumnError(err) {
 			return false, nil
 		}
 		return false, err
@@ -61,7 +56,7 @@ func (g *GroupDB) SetAntistatus(ctx context.Context, chatJID string, on bool) er
 		val = 1
 	}
 	_, err := g.db.ExecContext(ctx, `
-		INSERT INTO group_moderation (chat_jid, antistatus) VALUES (?, ?)
+		INSERT INTO group_config (chat_jid, antistatus) VALUES (?, ?)
 		ON CONFLICT(chat_jid) DO UPDATE SET antistatus = excluded.antistatus, updated_at = strftime('%s','now')
 	`, chatJID, val)
 	return err
@@ -143,7 +138,7 @@ func (g *GroupDB) ListWarns(ctx context.Context, chatJID string) ([]WarnEntry, e
 // bersifat non-destruktif, jadi opt-out (.welcome off), bukan opt-in.
 func (g *GroupDB) IsWelcomeOn(ctx context.Context, chatJID string) (bool, error) {
 	var val int
-	err := g.db.QueryRowContext(ctx, `SELECT welcome FROM group_greetings WHERE chat_jid = ?`, chatJID).Scan(&val)
+	err := g.db.QueryRowContext(ctx, `SELECT welcome FROM group_config WHERE chat_jid = ?`, chatJID).Scan(&val)
 	if err != nil {
 		if isNoRowsError(err) {
 			return true, nil
@@ -160,7 +155,7 @@ func (g *GroupDB) SetWelcome(ctx context.Context, chatJID string, on bool) error
 		val = 1
 	}
 	_, err := g.db.ExecContext(ctx, `
-		INSERT INTO group_greetings (chat_jid, welcome) VALUES (?, ?)
+		INSERT INTO group_config (chat_jid, welcome) VALUES (?, ?)
 		ON CONFLICT(chat_jid) DO UPDATE SET welcome = excluded.welcome, updated_at = strftime('%s','now')
 	`, chatJID, val)
 	return err
@@ -183,7 +178,7 @@ func (g *GroupDB) GetGreeting(ctx context.Context, chatJID string) (Greeting, er
 	gr := Greeting{WelcomeOn: false, ByeOn: false}
 	var welcome, bye int
 	err := g.db.QueryRowContext(ctx, `
-		SELECT welcome, bye, welcome_msg, bye_msg FROM group_greetings WHERE chat_jid = ?
+		SELECT welcome, bye, welcome_msg, bye_msg FROM group_config WHERE chat_jid = ?
 	`, chatJID).Scan(&welcome, &bye, &gr.WelcomeMsg, &gr.ByeMsg)
 	if err != nil {
 		if isNoRowsError(err) {
@@ -203,7 +198,7 @@ func (g *GroupDB) SetBye(ctx context.Context, chatJID string, on bool) error {
 		val = 1
 	}
 	_, err := g.db.ExecContext(ctx, `
-		INSERT INTO group_greetings (chat_jid, bye) VALUES (?, ?)
+		INSERT INTO group_config (chat_jid, bye) VALUES (?, ?)
 		ON CONFLICT(chat_jid) DO UPDATE SET bye = excluded.bye, updated_at = strftime('%s','now')
 	`, chatJID, val)
 	return err
@@ -213,7 +208,7 @@ func (g *GroupDB) SetBye(ctx context.Context, chatJID string, on bool) error {
 // ke default). Template boleh mengandung variabel @user/@group/@desc.
 func (g *GroupDB) SetWelcomeMsg(ctx context.Context, chatJID, tmpl string) error {
 	_, err := g.db.ExecContext(ctx, `
-		INSERT INTO group_greetings (chat_jid, welcome_msg) VALUES (?, ?)
+		INSERT INTO group_config (chat_jid, welcome_msg) VALUES (?, ?)
 		ON CONFLICT(chat_jid) DO UPDATE SET welcome_msg = excluded.welcome_msg, updated_at = strftime('%s','now')
 	`, chatJID, tmpl)
 	return err
@@ -222,7 +217,7 @@ func (g *GroupDB) SetWelcomeMsg(ctx context.Context, chatJID, tmpl string) error
 // SetByeMsg menyimpan template perpisahan kustom (string kosong = default).
 func (g *GroupDB) SetByeMsg(ctx context.Context, chatJID, tmpl string) error {
 	_, err := g.db.ExecContext(ctx, `
-		INSERT INTO group_greetings (chat_jid, bye_msg) VALUES (?, ?)
+		INSERT INTO group_config (chat_jid, bye_msg) VALUES (?, ?)
 		ON CONFLICT(chat_jid) DO UPDATE SET bye_msg = excluded.bye_msg, updated_at = strftime('%s','now')
 	`, chatJID, tmpl)
 	return err
@@ -230,13 +225,11 @@ func (g *GroupDB) SetByeMsg(ctx context.Context, chatJID, tmpl string) error {
 
 // GetInviteCode membaca kode invite grup sendiri yang tersimpan (hasil
 // cache dari GetGroupInviteLink). String kosong = belum pernah disimpan.
-// Database lama tanpa kolom (migrasi belum jalan) dianggap kosong, bukan
-// error — pemanggil akan fetch live seperti sebelum fitur cache ada.
 func (g *GroupDB) GetInviteCode(ctx context.Context, chatJID string) (string, error) {
 	var code string
-	err := g.db.QueryRowContext(ctx, `SELECT invite_code FROM group_moderation WHERE chat_jid = ?`, chatJID).Scan(&code)
+	err := g.db.QueryRowContext(ctx, `SELECT invite_code FROM group_config WHERE chat_jid = ?`, chatJID).Scan(&code)
 	if err != nil {
-		if isNoRowsError(err) || isNoSuchColumnError(err) {
+		if isNoRowsError(err) {
 			return "", nil
 		}
 		return "", err
@@ -250,11 +243,8 @@ func (g *GroupDB) GetInviteCode(ctx context.Context, chatJID string) (string, er
 // foreignInviteCodes di plugins/moderation.go).
 func (g *GroupDB) SetInviteCode(ctx context.Context, chatJID, code string) error {
 	_, err := g.db.ExecContext(ctx, `
-		INSERT INTO group_moderation (chat_jid, invite_code) VALUES (?, ?)
+		INSERT INTO group_config (chat_jid, invite_code) VALUES (?, ?)
 		ON CONFLICT(chat_jid) DO UPDATE SET invite_code = excluded.invite_code, updated_at = strftime('%s','now')
 	`, chatJID, code)
-	if err != nil && isNoSuchColumnError(err) {
-		return nil
-	}
 	return err
 }

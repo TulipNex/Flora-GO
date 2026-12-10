@@ -118,6 +118,9 @@ func executeNamedCommand(client *whatsmeow.Client, registry *plugins.Registry, e
 		return
 	}
 
+	// Statistik pemakaian command (fail-soft, tabel command_stats).
+	_ = store.RecordCommandUse(context.Background(), cmd.Name)
+
 	ctx := &store.MessageContext{
 		Client:  client,
 		Chat:    evt.Info.Chat,

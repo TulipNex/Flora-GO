@@ -14,21 +14,21 @@ import (
 )
 
 // UsersDB membungkus koneksi SQLite khusus direktori identitas user
-// (data/users.db). Terpisah dari group.db supaya satu user cukup satu baris
-// global, walau dia member banyak grup / dilayani banyak clone.
+// (data/florian.db). Satu user cukup satu baris global, walau dia member
+// banyak grup / dilayani banyak clone.
 type UsersDB struct {
 	db *sql.DB
 }
 
 var usersDB *UsersDB
 
-// InitUsersDB membuka (atau membuat) data/users.db + tabel users. Dipanggil
+// InitUsersDB membuka (atau membuat) data/florian.db + tabel users. Dipanggil
 // sekali di main.go. Fail-soft di luar (main yang memutuskan), tapi method
 // di sini nil-guard supaya tetap aman kalau init gagal.
 func InitUsersDB(path string) error {
 	db, err := openSQLite(path)
 	if err != nil {
-		return fmt.Errorf("gagal membuka users.db: %w", err)
+		return fmt.Errorf("gagal membuka florian.db: %w", err)
 	}
 	schema := `
 	CREATE TABLE IF NOT EXISTS users (
@@ -57,7 +57,7 @@ func InitUsersDB(path string) error {
 	CREATE INDEX IF NOT EXISTS idx_users_lid ON users(lid);
 	CREATE INDEX IF NOT EXISTS idx_users_jid ON users(jid);
 	`
-	if err := applySchema(db, "users.db", schema, nil, usersSchemaVersion); err != nil {
+	if err := applySchema(db, "florian.db", schema, nil, florianSchemaVersion); err != nil {
 		_ = db.Close()
 		return err
 	}
@@ -379,6 +379,134 @@ func (u *UsersDB) findUserBy(ctx context.Context, col, val string) (*UserRecord,
 		FROM users WHERE %s = ? LIMIT 1`, col)
 	row := u.db.QueryRowContext(ctx, q, val)
 	return scanUserRow(row)
+}
+
+const userBatchCols = `id, lid, pn, jid, pushname, full_name, first_name, username, redacted_phone,
+	pp_status, pp_id, pp_sha, pp_path, pp_bytes, pp_at, first_seen, last_seen,
+	seen_count, created_at, updated_at`
+
+// FindUsersByPNs mencari banyak user sekaligus berdasarkan nomor telepon
+// (satu query IN-clause). Balikan dipetakan pn -> record; pn yang tidak
+// cocok tidak ada di map.
+func (u *UsersDB) FindUsersByPNs(ctx context.Context, pns []string) (map[string]*UserRecord, error) {
+	out := map[string]*UserRecord{}
+	if u == nil || u.db == nil {
+		return out, fmt.Errorf("users.db mati")
+	}
+	keys := dedupStrings(pns)
+	if len(keys) == 0 {
+		return out, nil
+	}
+	ph := make([]string, len(keys))
+	args := make([]any, 0, len(keys))
+	for i, k := range keys {
+		ph[i] = "?"
+		args = append(args, k)
+	}
+	rows, err := u.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM users WHERE pn IN (%s)`, userBatchCols, strings.Join(ph, ",")), args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, err := scanUserRows(rows)
+		if err != nil {
+			return out, err
+		}
+		if r.PN != "" {
+			rc := r
+			out[r.PN] = &rc
+		}
+	}
+	return out, rows.Err()
+}
+
+// GetUsersByIDs mengambil banyak user sekaligus berdasarkan id (satu query
+// IN-clause). Dipakai syncPhotos supaya N member tidak jadi N query GetUser.
+func (u *UsersDB) GetUsersByIDs(ctx context.Context, ids []int64) (map[int64]*UserRecord, error) {
+	out := map[int64]*UserRecord{}
+	if u == nil || u.db == nil {
+		return out, fmt.Errorf("users.db mati")
+	}
+	seen := map[int64]bool{}
+	uniq := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return out, nil
+	}
+	ph := make([]string, len(uniq))
+	args := make([]any, 0, len(uniq))
+	for i, id := range uniq {
+		ph[i] = "?"
+		args = append(args, id)
+	}
+	rows, err := u.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM users WHERE id IN (%s)`, userBatchCols, strings.Join(ph, ",")), args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, err := scanUserRows(rows)
+		if err != nil {
+			return out, err
+		}
+		if r.ID != 0 {
+			rc := r
+			out[r.ID] = &rc
+		}
+	}
+	return out, rows.Err()
+}
+
+// FindUsersByKeys mencari user berdasarkan kunci identitas apa pun (lid/pn/
+// jid) dalam satu query. Dipakai Sync() untuk memuat pushname yang sudah
+// tersimpan sebelum memutuskan perlu baca contacts. Balikan dipetakan dari
+// tiap kunci yang cocok ke record-nya.
+func (u *UsersDB) FindUsersByKeys(ctx context.Context, keys []string) (map[string]*UserRecord, error) {
+	out := map[string]*UserRecord{}
+	if u == nil || u.db == nil {
+		return out, fmt.Errorf("users.db mati")
+	}
+	ks := dedupStrings(keys)
+	if len(ks) == 0 {
+		return out, nil
+	}
+	ph := make([]string, len(ks))
+	for i := range ks {
+		ph[i] = "?"
+	}
+	inClause := strings.Join(ph, ",")
+	// Argumen diulang per kolom (urutan placeholder: lid, pn, jid).
+	args := make([]any, 0, len(ks)*3)
+	for c := 0; c < 3; c++ {
+		for _, k := range ks {
+			args = append(args, k)
+		}
+	}
+	rows, err := u.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM users WHERE lid IN (%s) OR pn IN (%s) OR jid IN (%s)`, userBatchCols, inClause, inClause, inClause), args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, err := scanUserRows(rows)
+		if err != nil {
+			return out, err
+		}
+		rc := r
+		for _, k := range []string{r.LID, r.PN, r.JID} {
+			if k != "" {
+				out[k] = &rc
+			}
+		}
+	}
+	return out, rows.Err()
 }
 
 // SearchUsers mencari user berdasarkan nama/nomor/jid (substring). limit/offset.
