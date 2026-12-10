@@ -40,7 +40,7 @@ type UserSyncResult struct {
 func SyncUser(ctx context.Context, client *whatsmeow.Client, users *store.UsersDB, gdb *store.GroupDB, opt UserSyncOptions) (UserSyncResult, error) {
 	res := UserSyncResult{}
 	if users == nil {
-		return res, fmt.Errorf("users.db mati")
+		return res, fmt.Errorf("florian.db mati")
 	}
 	if client == nil {
 		return res, fmt.Errorf("client nil")

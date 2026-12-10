@@ -46,7 +46,10 @@ func RegisterSBPR(r *Registry) {
 }
 
 const (
-	// sbprMaxTargets batas target per batch (spec fitur asli).
+	// sbprMaxTargets ukuran SATU chunk relay per batch (bukan batas total
+	// target). Batch di atas ini otomatis dipecah jadi beberapa chunk,
+	// masing-masing message ID + entri retry sendiri (perSender di-subset
+	// per chunk).
 	sbprMaxTargets = 300
 	// sbprMaxAttempts relay per target — tiap relay diawali reset kunci
 	// (= rotasi sender key tiap relay, sesuai spec).
@@ -101,11 +104,11 @@ const sbprUsage = "*SBPR - Send Batch Private Relay*\n" +
 	"\n" +
 	"```\n" +
 	"Target : nomor HP\n" +
-	"Maks   : 300\n" +
+	"Maks   : 300/kirim, otomatis di-chunk\n" +
 	"```\n" +
 	"\n" +
 	"*Catatan*\n" +
-	"- Maks 300 target\n" +
+	"- Target di atas 300 otomatis di-chunk per 300\n" +
 	"- ID grup lihat .listgrup\n" +
 	"- Command hanya via chat private ke bot"
 
@@ -328,29 +331,14 @@ func sbprStartBatchWithCaption(ctx context.Context, mctx *store.MessageContext, 
 		}
 		return store.ReplyText(ctx, mctx, "Tak ada target valid."+detail)
 	}
-	if len(targets) > sbprMaxTargets {
-		return store.ReplyText(ctx, mctx, fmt.Sprintf("Maksimal %d target per batch (diminta %d). Bagi jadi beberapa perintah.", sbprMaxTargets, len(targets)))
-	}
+	// Target di atas sbprMaxTargets TIDAK ditolak: dipecah jadi chunk-chunk
+	// (tiap chunk message ID + entri retry sendiri, perSender di-subset
+	// per chunk) yang dieksekusi berurutan di sbprRunChunks.
+	chunks := sprChunkTargets(targets, sbprMaxTargets)
 	ownID, ok := sprOwnID(mctx.Client, info)
 	if !ok {
 		return store.ReplyText(ctx, mctx, "Identitas bot belum siap, coba lagi sebentar.")
 	}
-	msgID := mctx.Client.GenerateMessageID()
-
-	// Daftarkan entri retry SEBELUM relay pertama: satu message ID untuk
-	// semua relay (klien me-render satu gelembung), isi personal diisi
-	// bertahap per target yang selesai dibangun.
-	targetUsers := sprRememberTargetUsers(info, targets)
-	for _, tgt := range targets {
-		if pn := sbprParticipantPN(info, tgt); pn != "" {
-			targetUsers[pn] = true
-		}
-	}
-	entry := &sprEntry{targets: targetUsers, perSender: make(map[string]*waE2E.Message), created: time.Now()}
-	sprMu.Lock()
-	sprPruneLocked()
-	sprEntries[sprKey(chat, msgID)] = entry
-	sprMu.Unlock()
 
 	sbprMu.Lock()
 	sbprSeq++
@@ -381,14 +369,52 @@ func sbprStartBatchWithCaption(ctx context.Context, mctx *store.MessageContext, 
 	}
 	// Lifecycle ke console saja (chat bersih): mulai + selesai tidak
 	// mengirim bubble. Progres on-demand via .sbpr status.
-	logfmt.Info("SBPR batch #%d dimulai: %d target (mode %s, chat %s).%s\n", batch.id, len(targets), mode, chat.String(), extra)
+	logfmt.Info("SBPR batch #%d dimulai: %d target dalam %d kirim (mode %s, chat %s).%s\n", batch.id, len(targets), len(chunks), mode, chat.String(), extra)
 
 	build := sbprTextBuilder(template)
 	if mode == "getpp" {
 		build = sbprPPBuilder(template)
 	}
-	go sbprRunBatch(mctx.Client, mctx, chat, info, ownID, msgID, batch, entry, targets, build)
+	go sbprRunChunks(mctx.Client, mctx, chat, info, ownID, batch, chunks, build)
 	return nil
+}
+
+// sbprNewEntry membuat entri retry SBPR untuk satu chunk: target chunk
+// (+ PN-nya) dan peta perSender kosong yang diisi bertahap tiap relay
+// yang selesai dibangun.
+func sbprNewEntry(info *types.GroupInfo, targets []types.JID) *sprEntry {
+	targetUsers := sprRememberTargetUsers(info, targets)
+	for _, tgt := range targets {
+		if pn := sbprParticipantPN(info, tgt); pn != "" {
+			targetUsers[pn] = true
+		}
+	}
+	return &sprEntry{targets: targetUsers, perSender: make(map[string]*waE2E.Message), created: time.Now()}
+}
+
+// sbprRunChunks mengeksekusi chunk-chunk satu batch berurutan di
+// background: tiap chunk message ID + entri retry sendiri (didaftarkan
+// SEBELUM relay pertama chunk itu, supaya retry receipt bisa dijawab),
+// progres batch tetap satu (total/sent/failed gabungan semua chunk).
+func sbprRunChunks(client *whatsmeow.Client, mctx *store.MessageContext, chat types.JID, info *types.GroupInfo, ownID types.JID, batch *sbprBatch, chunks [][]types.JID, build sbprContentBuilder) {
+	for i, ch := range chunks {
+		if i > 0 {
+			time.Sleep(sbprSendDelay)
+		}
+		msgID := client.GenerateMessageID()
+		entry := sbprNewEntry(info, ch)
+		sprMu.Lock()
+		sprPruneLocked()
+		sprEntries[sprKey(chat, msgID)] = entry
+		sprMu.Unlock()
+		sbprRunBatch(client, mctx, chat, info, ownID, msgID, batch, entry, ch, build)
+	}
+	sbprMu.Lock()
+	batch.done = true
+	batch.end = time.Now()
+	sbprMu.Unlock()
+	logfmt.Info("SBPR batch #%d selesai: %d/%d terkirim, %d gagal (chat %s).\n",
+		batch.id, batch.sent, batch.total, batch.failed, chat.String())
 }
 
 // sbprContentBuilder membangun pesan personal untuk satu target.
@@ -414,9 +440,10 @@ func sbprPPBuilder(captionTemplate string) sbprContentBuilder {
 	}
 }
 
-// sbprRunBatch mengeksekusi batch di background: tiap target dibangun
-// kontennya, dirotasi kuncinya, di-relay (maks 3x), didaftarkan isinya
-// untuk jawaban retry. Di akhir: putus rantai kunci + ringkasan.
+// sbprRunBatch mengeksekusi SATU chunk batch di background: tiap target
+// dibangun kontennya, dirotasi kuncinya, di-relay (maks 3x), didaftarkan
+// isinya untuk jawaban retry. Di akhir chunk: putus rantai kunci.
+// Penyelesaian batch (done + ringkasan) ditangani sbprRunChunks.
 func sbprRunBatch(client *whatsmeow.Client, mctx *store.MessageContext, chat types.JID, info *types.GroupInfo, ownID types.JID, msgID types.MessageID, batch *sbprBatch, entry *sprEntry, targets []types.JID, build sbprContentBuilder) {
 	ctx := context.Background()
 	for i, tgt := range targets {
@@ -464,14 +491,8 @@ func sbprRunBatch(client *whatsmeow.Client, mctx *store.MessageContext, chat typ
 	}
 	// Putus rantai seperti SPR: kunci terakhir jangan dipakai traffic normal.
 	if err := sprResetSenderKey(ctx, client, chat); err != nil {
-		logfmt.Warn("SBPR #%d: gagal reset kunci pasca-batch: %v\n", batch.id, err)
+		logfmt.Warn("SBPR #%d: gagal reset kunci pasca-chunk: %v\n", batch.id, err)
 	}
-	sbprMu.Lock()
-	batch.done = true
-	batch.end = time.Now()
-	sbprMu.Unlock()
-	logfmt.Info("SBPR batch #%d selesai: %d/%d terkirim, %d gagal (chat %s).\n",
-		batch.id, batch.sent, batch.total, batch.failed, chat.String())
 }
 
 // sbprReplyStatus menjawab ".sbpr status": progres batch terakhir.
@@ -587,7 +608,7 @@ func sbprTargetName(ctx context.Context, client *whatsmeow.Client, info *types.G
 		}
 	}
 
-	// Fallback ke direktori identitas global (users.db)
+	// Fallback ke direktori identitas global (florian.db)
 	if users := store.Users(); users != nil {
 		if nomor != "" {
 			if u, err := users.FindUserByPN(ctx, nomor); err == nil && u != nil {
@@ -631,7 +652,7 @@ func sbprBuildPP(ctx context.Context, client *whatsmeow.Client, tgt types.JID, c
 
 	var data []byte
 
-	// 1. Cek cache foto lokal dari users.db terlebih dahulu (hemat fetch & download dari server WA)
+	// 1. Cek cache foto lokal dari florian.db terlebih dahulu (hemat fetch & download dari server WA)
 	if users := store.Users(); users != nil {
 		var u *store.UserRecord
 		if nomor != "" {

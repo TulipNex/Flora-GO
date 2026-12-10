@@ -67,7 +67,7 @@ func handleRun(ctx context.Context, mctx *store.MessageContext) error {
 //  3. Arsip via StanzaID reply (reply ke pesan asli).
 func resolveRunSource(mctx *store.MessageContext) (*waE2E.Message, string, error) {
 	if store.CRM() == nil {
-		return nil, "", fmt.Errorf("Arsip mati (crm.db tidak terbuka).")
+		return nil, "", fmt.Errorf("Arsip mati (florian.db tidak terbuka).")
 	}
 	if len(mctx.Args) > 0 {
 		if m := crmRowidRe.FindStringSubmatch(strings.TrimSpace(mctx.Args[0])); m != nil {

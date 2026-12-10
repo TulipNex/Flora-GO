@@ -14,9 +14,11 @@ import (
 )
 
 // File ini berisi penyimpanan untuk fitur khusus owner: daftar user yang
-// di-ban, daftar grup yang di-ban, dan mode bot (self/public). Semua tabel
-// dibuat di InitGroupDB (groupdb.go) dan reuse koneksi group.db yang sama —
-// tidak ada file database baru, supaya urutan init di main.go tidak berubah.
+// di-ban, daftar grup yang di-ban, dan mode bot (self/public) — ketiganya
+// kini di SATU tabel lists (kind membedakan), plus peta LID owner di tabel
+// owner_lids. Semua tabel dibuat di InitGroupDB (groupdb.go) dan reuse
+// koneksi group.db yang sama — tidak ada file database baru, supaya urutan
+// init di main.go tidak berubah.
 
 // Mode bot yang didukung:
 //   - "self": hanya owner yang dilayani.
@@ -30,9 +32,9 @@ const (
 	BotModeHide   = "hide"
 )
 
-// ensureCacheLoaded memuat data status bot_mode, banned_users, trusted_users,
-// dan banned_groups ke memori jika belum dimuat, agar pengecekan di hot-path
-// pesan masuk tidak membebani query disk SQLite.
+// ensureCacheLoaded memuat data status bot_mode dan tabel lists ke memori
+// jika belum dimuat, agar pengecekan di hot-path pesan masuk tidak
+// membebani query disk SQLite.
 func (g *GroupDB) ensureCacheLoaded(ctx context.Context) error {
 	if g == nil || g.db == nil {
 		return fmt.Errorf("group.db mati")
@@ -61,49 +63,31 @@ func (g *GroupDB) ensureCacheLoaded(ctx context.Context) error {
 	}
 	g.botMode = mode
 
-	// 2. Load banned users
+	// 2. Load ketiga daftar dari SATU tabel lists (kind membedakan).
 	banned := make(map[string]string)
-	bRows, err := g.db.QueryContext(ctx, `SELECT user_jid, user_part FROM banned_users`)
-	if err != nil {
-		return err
-	}
-	for bRows.Next() {
-		var jid, part string
-		if err := bRows.Scan(&jid, &part); err == nil {
-			banned[jid] = part
-		}
-	}
-	_ = bRows.Close()
-	g.bannedUsers = banned
-
-	// 3. Load trusted users
 	trusted := make(map[string]string)
-	tRows, err := g.db.QueryContext(ctx, `SELECT user_jid, user_part FROM trusted_users`)
-	if err != nil {
-		return err
-	}
-	for tRows.Next() {
-		var jid, part string
-		if err := tRows.Scan(&jid, &part); err == nil {
-			trusted[jid] = part
-		}
-	}
-	_ = tRows.Close()
-	g.trustedUsers = trusted
-
-	// 4. Load banned groups
 	bGroups := make(map[string]struct{})
-	bgRows, err := g.db.QueryContext(ctx, `SELECT chat_jid FROM banned_groups`)
+	lRows, err := g.db.QueryContext(ctx, `SELECT kind, target, extra FROM lists`)
 	if err != nil {
 		return err
 	}
-	for bgRows.Next() {
-		var cjid string
-		if err := bgRows.Scan(&cjid); err == nil {
-			bGroups[cjid] = struct{}{}
+	for lRows.Next() {
+		var kind, target, extra string
+		if err := lRows.Scan(&kind, &target, &extra); err != nil {
+			continue
+		}
+		switch kind {
+		case listKindBannedUser:
+			banned[target] = extra
+		case listKindTrustedUser:
+			trusted[target] = extra
+		case listKindBannedGroup:
+			bGroups[target] = struct{}{}
 		}
 	}
-	_ = bgRows.Close()
+	_ = lRows.Close()
+	g.bannedUsers = banned
+	g.trustedUsers = trusted
 	g.bannedGroups = bGroups
 
 	g.cacheLoaded = true
@@ -116,8 +100,8 @@ func (g *GroupDB) ensureCacheLoaded(ctx context.Context) error {
 // sebagai @lid (duplikasi identitas WhatsApp) — lihat IsUserBanned.
 func (g *GroupDB) BanUser(ctx context.Context, bareJID types.JID) error {
 	_, err := g.db.ExecContext(ctx, `
-		INSERT OR REPLACE INTO banned_users (user_jid, user_part) VALUES (?, ?)
-	`, bareJID.String(), bareJID.User)
+		INSERT OR REPLACE INTO lists (kind, target, extra) VALUES (?, ?, ?)
+	`, listKindBannedUser, bareJID.String(), bareJID.User)
 	if err != nil {
 		return err
 	}
@@ -132,7 +116,7 @@ func (g *GroupDB) BanUser(ctx context.Context, bareJID types.JID) error {
 // UnbanUser menghapus JID dari daftar ban. Mengembalikan true kalau memang
 // ada baris yang terhapus (dipakai untuk pesan "tidak ada di daftar").
 func (g *GroupDB) UnbanUser(ctx context.Context, bareJID types.JID) (bool, error) {
-	res, err := g.db.ExecContext(ctx, `DELETE FROM banned_users WHERE user_jid = ?`, bareJID.String())
+	res, err := g.db.ExecContext(ctx, `DELETE FROM lists WHERE kind = ? AND target = ?`, listKindBannedUser, bareJID.String())
 	if err != nil {
 		return false, err
 	}
@@ -153,19 +137,19 @@ func (g *GroupDB) UnbanUser(ctx context.Context, bareJID types.JID) (bool, error
 // user_part inilah yang membuat ban tetap mempan walau identitas pengirim
 // flip-flop antara PN dan LID.
 func (g *GroupDB) IsUserBanned(ctx context.Context, sender, senderAlt types.JID) (bool, error) {
-	return g.userListMatches(ctx, "banned_users", sender, senderAlt)
+	return g.userListMatches(ctx, listKindBannedUser, sender, senderAlt)
 }
 
 // IsUserTrusted mengecek apakah pengirim masuk daftar trust, dengan aturan
 // pencocokan sama seperti IsUserBanned.
 func (g *GroupDB) IsUserTrusted(ctx context.Context, sender, senderAlt types.JID) (bool, error) {
-	return g.userListMatches(ctx, "trusted_users", sender, senderAlt)
+	return g.userListMatches(ctx, listKindTrustedUser, sender, senderAlt)
 }
 
 // userListMatches mencocokkan identitas pengirim (sender + senderAlt, sudah
-// dinormalisasi lewat identity) terhadap cache in-memory daftar user
-// (banned_users / trusted_users). table HANYA boleh konstanta internal.
-func (g *GroupDB) userListMatches(ctx context.Context, table string, sender, senderAlt types.JID) (bool, error) {
+// dinormalisasi lewat identity) terhadap cache in-memory daftar user.
+// kind HANYA boleh konstanta listKind* — tidak pernah diinterpolasi ke SQL.
+func (g *GroupDB) userListMatches(ctx context.Context, kind string, sender, senderAlt types.JID) (bool, error) {
 	full := make(map[string]bool, 2)
 	for _, s := range identity.Strings(ctx, nil, sender, senderAlt) {
 		full[s] = true
@@ -185,13 +169,13 @@ func (g *GroupDB) userListMatches(ctx context.Context, table string, sender, sen
 	defer g.cacheMu.RUnlock()
 
 	var target map[string]string
-	switch table {
-	case "banned_users":
+	switch kind {
+	case listKindBannedUser:
 		target = g.bannedUsers
-	case "trusted_users":
+	case listKindTrustedUser:
 		target = g.trustedUsers
 	default:
-		return false, fmt.Errorf("tabel user tidak dikenal: %s", table)
+		return false, fmt.Errorf("jenis list tidak dikenal: %s", kind)
 	}
 
 	for jid, p := range target {
@@ -207,7 +191,7 @@ func (g *GroupDB) userListMatches(ctx context.Context, table string, sender, sen
 
 // ListBannedUsers mengembalikan semua JID yang di-ban, di-sort alfabet.
 func (g *GroupDB) ListBannedUsers(ctx context.Context) ([]string, error) {
-	rows, err := g.db.QueryContext(ctx, `SELECT user_jid FROM banned_users ORDER BY user_jid ASC`)
+	rows, err := g.db.QueryContext(ctx, `SELECT target FROM lists WHERE kind = ? ORDER BY target ASC`, listKindBannedUser)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +209,7 @@ func (g *GroupDB) ListBannedUsers(ctx context.Context) ([]string, error) {
 
 // BanGroup menambahkan chat JID grup ke daftar ban.
 func (g *GroupDB) BanGroup(ctx context.Context, chatJID string) error {
-	_, err := g.db.ExecContext(ctx, `INSERT OR REPLACE INTO banned_groups (chat_jid) VALUES (?)`, chatJID)
+	_, err := g.db.ExecContext(ctx, `INSERT OR REPLACE INTO lists (kind, target) VALUES (?, ?)`, listKindBannedGroup, chatJID)
 	if err != nil {
 		return err
 	}
@@ -239,7 +223,7 @@ func (g *GroupDB) BanGroup(ctx context.Context, chatJID string) error {
 
 // UnbanGroup menghapus grup dari daftar ban, true kalau memang ada barisnya.
 func (g *GroupDB) UnbanGroup(ctx context.Context, chatJID string) (bool, error) {
-	res, err := g.db.ExecContext(ctx, `DELETE FROM banned_groups WHERE chat_jid = ?`, chatJID)
+	res, err := g.db.ExecContext(ctx, `DELETE FROM lists WHERE kind = ? AND target = ?`, listKindBannedGroup, chatJID)
 	if err != nil {
 		return false, err
 	}
@@ -267,7 +251,7 @@ func (g *GroupDB) IsGroupBanned(ctx context.Context, chatJID string) (bool, erro
 
 // ListBannedGroups mengembalikan semua chat JID grup yang di-ban.
 func (g *GroupDB) ListBannedGroups(ctx context.Context) ([]string, error) {
-	rows, err := g.db.QueryContext(ctx, `SELECT chat_jid FROM banned_groups ORDER BY chat_jid ASC`)
+	rows, err := g.db.QueryContext(ctx, `SELECT target FROM lists WHERE kind = ? ORDER BY target ASC`, listKindBannedGroup)
 	if err != nil {
 		return nil, err
 	}
@@ -561,8 +545,8 @@ func (g *GroupDB) SetBackupLastRun(ctx context.Context, t time.Time) error {
 // supaya pencocokan tetap jalan walau pengirim flip-flop antara PN dan LID.
 func (g *GroupDB) TrustUser(ctx context.Context, bareJID types.JID) error {
 	_, err := g.db.ExecContext(ctx, `
-		INSERT OR REPLACE INTO trusted_users (user_jid, user_part) VALUES (?, ?)
-	`, bareJID.String(), bareJID.User)
+		INSERT OR REPLACE INTO lists (kind, target, extra) VALUES (?, ?, ?)
+	`, listKindTrustedUser, bareJID.String(), bareJID.User)
 	if err != nil {
 		return err
 	}
@@ -577,7 +561,7 @@ func (g *GroupDB) TrustUser(ctx context.Context, bareJID types.JID) error {
 // UntrustUser menghapus JID dari daftar trust. Mengembalikan true kalau
 // memang ada baris yang terhapus (dipakai untuk pesan "tidak ada di daftar").
 func (g *GroupDB) UntrustUser(ctx context.Context, bareJID types.JID) (bool, error) {
-	res, err := g.db.ExecContext(ctx, `DELETE FROM trusted_users WHERE user_jid = ?`, bareJID.String())
+	res, err := g.db.ExecContext(ctx, `DELETE FROM lists WHERE kind = ? AND target = ?`, listKindTrustedUser, bareJID.String())
 	if err != nil {
 		return false, err
 	}
@@ -602,7 +586,7 @@ type TrustedEntry struct {
 // ListTrustedUsers mengembalikan seluruh daftar trust terurut waktu
 // ditambahkan. Kosong (tanpa error) kalau belum ada yang dipercaya.
 func (g *GroupDB) ListTrustedUsers(ctx context.Context) ([]TrustedEntry, error) {
-	rows, err := g.db.QueryContext(ctx, `SELECT user_jid, user_part, created_at FROM trusted_users ORDER BY created_at`)
+	rows, err := g.db.QueryContext(ctx, `SELECT target, extra, created_at FROM lists WHERE kind = ? ORDER BY created_at`, listKindTrustedUser)
 	if err != nil {
 		return nil, err
 	}
@@ -676,6 +660,72 @@ func (g *GroupDB) SetGeminiState(ctx context.Context, key, value string) error {
 func (g *GroupDB) DeleteGeminiState(ctx context.Context, key string) error {
 	_, err := g.db.ExecContext(ctx, `DELETE FROM bot_settings WHERE key = ?`, key)
 	return err
+}
+
+// ownerLidsSchema adalah tabel peta LID owner (pengganti owner_lids.json):
+// satu baris per LID user-part yang terbukti milik owner. Main-file only
+// (bukan skema grup/clone): dibuat lewat InitOwnerLidsDB.
+const ownerLidsSchema = `
+	CREATE TABLE IF NOT EXISTS owner_lids (
+		lid        TEXT PRIMARY KEY,
+		phone      TEXT NOT NULL,
+		created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+	) WITHOUT ROWID;
+`
+
+// InitOwnerLidsDB memastikan tabel owner_lids ada di file gabungan.
+// Reuse koneksi groupDB (pola yang sama dengan InitFactsDB/InitAISettingsDB);
+// dipanggil sekali di main.go setelah InitGroupDB.
+func InitOwnerLidsDB() error {
+	if groupDB == nil || groupDB.db == nil {
+		return fmt.Errorf("group.db mati")
+	}
+	return applySchema(groupDB.db, "florian.db", ownerLidsSchema, nil, florianSchemaVersion)
+}
+
+// ListOwnerLIDs mengembalikan peta LID user-part -> nomor HP owner.
+func (g *GroupDB) ListOwnerLIDs(ctx context.Context) (map[string]string, error) {
+	rows, err := g.db.QueryContext(ctx, `SELECT lid, phone FROM owner_lids`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var lid, phone string
+		if err := rows.Scan(&lid, &phone); err != nil {
+			return nil, err
+		}
+		if lid != "" && phone != "" {
+			out[lid] = phone
+		}
+	}
+	return out, rows.Err()
+}
+
+// LearnOwnerLID menyimpan/memperbarui satu pasangan LID -> nomor owner.
+func (g *GroupDB) LearnOwnerLID(ctx context.Context, lid, phone string) error {
+	_, err := g.db.ExecContext(ctx, `INSERT OR REPLACE INTO owner_lids (lid, phone) VALUES (?, ?)`, lid, phone)
+	return err
+}
+
+// SeedOwnerLIDs mengimpor peta LID owner (dari owner_lids.json) — hanya
+// baris yang belum ada yang ditambahkan; mengembalikan jumlah baris baru.
+func (g *GroupDB) SeedOwnerLIDs(ctx context.Context, m map[string]string) (int, error) {
+	n := 0
+	for lid, phone := range m {
+		if lid == "" || phone == "" {
+			continue
+		}
+		res, err := g.db.ExecContext(ctx, `INSERT OR IGNORE INTO owner_lids (lid, phone) VALUES (?, ?)`, lid, phone)
+		if err != nil {
+			return n, err
+		}
+		if c, _ := res.RowsAffected(); c > 0 {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // errInvalidMode dipisah supaya pesan error konsisten dipakai ulang.

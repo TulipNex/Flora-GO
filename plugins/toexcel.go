@@ -100,7 +100,7 @@ func toExcelTargetDoc(mctx *store.MessageContext) *waE2E.DocumentMessage {
 // toExcelFromServerDB mengonversi DB di data/ sesuai nama (snapshot dulu).
 func toExcelFromServerDB(ctx context.Context, mctx *store.MessageContext, name string) error {
 	if !strings.HasSuffix(strings.ToLower(name), ".db") {
-		return store.ReplyText(ctx, mctx, "Nama harus file .db, contoh: .getexcel group.db\nLihat daftar: .backup list")
+		return store.ReplyText(ctx, mctx, "Nama harus file .db, contoh: .getexcel florian.db\nLihat daftar: .backup list")
 	}
 	paths, err := listDBFiles()
 	if err != nil {

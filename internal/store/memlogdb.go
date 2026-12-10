@@ -1,6 +1,6 @@
 package store
 
-// memlogdb.go — penyimpanan riwayat memori (data/memlog.db).
+// memlogdb.go — penyimpanan riwayat memori (data/florian.db).
 //
 // File terpisah dari ai.db/group.db supaya telemetri yang dibuang berkala
 // tidak menumpuk di DB operasional dan tidak ikut membengkakkan backup.
@@ -18,20 +18,20 @@ import (
 	"wabot-go/internal/memlog"
 )
 
-// MemLogDB membungkus koneksi data/memlog.db.
+// MemLogDB membungkus koneksi data/florian.db.
 type MemLogDB struct {
 	db *sql.DB
 }
 
 var memLogDB *MemLogDB
 
-// InitMemLog membuka (atau membuat) data/memlog.db beserta tabelnya.
+// InitMemLog membuka (atau membuat) data/florian.db beserta tabelnya.
 // Dipanggil sekali di main.go; fail-soft di pemanggil (telemetri tidak boleh
 // membunuh bot).
 func InitMemLog(path string) error {
 	db, err := openSQLite(path)
 	if err != nil {
-		return fmt.Errorf("gagal membuka memlog.db: %w", err)
+		return fmt.Errorf("gagal membuka florian.db: %w", err)
 	}
 	schema := `
 	CREATE TABLE IF NOT EXISTS mem_samples (
@@ -67,7 +67,7 @@ func InitMemLog(path string) error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_memev_ts ON mem_events(ts);
 	`
-	if err := applySchema(db, "memlog.db", schema, nil, memlogSchemaVersion); err != nil {
+	if err := applySchema(db, "florian.db", schema, nil, florianSchemaVersion); err != nil {
 		_ = db.Close()
 		return err
 	}

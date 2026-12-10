@@ -157,33 +157,33 @@ func main() {
 	// 0b. Siapkan database SQLite untuk pengaturan grup (kick, promote,
 	//    open/close, dll). Terpisah dari data/session.db milik whatsmeow.
 	// ==========================================================
-	if err := store.InitGroupDB("data/group.db"); err != nil {
-		panic(fmt.Sprintf("gagal inisialisasi group.db: %v", err))
+	if err := store.InitGroupDB("data/florian.db"); err != nil {
+		panic(fmt.Sprintf("gagal inisialisasi florian.db (grup): %v", err))
 	}
 
 	// ==========================================================
-	// 0b1. Siapkan direktori identitas user (data/users.db). Fail-soft
+	// 0b1. Siapkan direktori identitas user (data/florian.db). Fail-soft
 	//     seperti CRM/absensi: init gagal = UserDB mati, bot tetap jalan.
 	// ==========================================================
-	if err := store.InitUsersDB("data/users.db"); err != nil {
-		logfmt.Warn("gagal inisialisasi users.db (UserDB mati): %v\n", err)
+	if err := store.InitUsersDB("data/florian.db"); err != nil {
+		logfmt.Warn("gagal inisialisasi florian.db (users, UserDB mati): %v\n", err)
 	}
 
 	// ==========================================================
 	// 0b2. Siapkan database SQLite untuk keuangan Flora (catat/baca/
 	//     rekap/edit/hapus/export lokal — pengganti Google Sheet).
-	//     File sendiri supaya backup/retensi mandiri.
+	//     Kini gabung di data/florian.db bersama subsistem lain.
 	// ==========================================================
-	if err := store.InitFinanceDB("data/finance.db"); err != nil {
-		panic(fmt.Sprintf("gagal inisialisasi finance.db: %v", err))
+	if err := store.InitFinanceDB("data/florian.db"); err != nil {
+		panic(fmt.Sprintf("gagal inisialisasi florian.db (finance): %v", err))
 	}
 
 	// ==========================================================
 	// 0c. Siapkan database SQLite untuk histori percakapan AI (command
-	//     .agent + trigger natural). Terpisah dari group.db dan session.db.
+	//     .agent + trigger natural). Terpisah dari session.db.
 	// ==========================================================
-	if err := store.InitAIDB("data/ai.db"); err != nil {
-		panic(fmt.Sprintf("gagal inisialisasi ai.db: %v", err))
+	if err := store.InitAIDB("data/florian.db"); err != nil {
+		panic(fmt.Sprintf("gagal inisialisasi florian.db (ai): %v", err))
 	}
 
 	// ==========================================================
@@ -212,33 +212,53 @@ func main() {
 	}
 
 	// ==========================================================
-	// 0e3. Siapkan arsip pesan ala FIORA/CRM (data/crm.db, maks 200
+	// 0e3. Siapkan arsip pesan ala FIORA/CRM (data/florian.db, maks 200
 	//     terbaru global) untuk .lastchat/.crm/.insp. SENGAJA fail-soft
 	//     (Warn + lanjut tanpa arsip, BUKAN panic seperti DB operasional)
 	//     — forensik tidak boleh membunuh bot.
 	// ==========================================================
-	if err := store.InitCRMDB("data/crm.db"); err != nil {
-		logfmt.Warn("gagal inisialisasi crm.db (arsip pesan mati): %v\n", err)
+	if err := store.InitCRMDB("data/florian.db"); err != nil {
+		logfmt.Warn("gagal inisialisasi florian.db (crm, arsip pesan mati): %v\n", err)
 	}
 
 	// ==========================================================
-	// 0e4. Siapkan database absensi (data/absensi.db): patokan, sesi,
+	// 0e4. Siapkan database absensi (data/florian.db): patokan, sesi,
 	//     catatan hadir, jadwal harian. Fail-soft seperti CRM (Warn +
 	//     lanjut tanpa absensi) — presensi tak boleh membunuh bot.
 	// ==========================================================
-	if err := store.InitAbsensiDB("data/absensi.db"); err != nil {
-		logfmt.Warn("gagal inisialisasi absensi.db (absensi mati): %v\n", err)
+	if err := store.InitAbsensiDB("data/florian.db"); err != nil {
+		logfmt.Warn("gagal inisialisasi florian.db (absensi mati): %v\n", err)
 	}
 
 	// ==========================================================
-	// 0e5. Riwayat memori (data/memlog.db): sampel berkala + satu baris
+	// 0e5. Riwayat memori (data/florian.db): sampel berkala + satu baris
 	//     per operasi berat (.memlog). Fail-soft — telemetri tidak boleh
 	//     membunuh bot. Nonaktif bila MEMLOG_SAMPLE_SECONDS=0.
 	// ==========================================================
-	if err := store.InitMemLog("data/memlog.db"); err != nil {
-		logfmt.Warn("gagal inisialisasi memlog.db (riwayat memori mati): %v\n", err)
+	if err := store.InitMemLog("data/florian.db"); err != nil {
+		logfmt.Warn("gagal inisialisasi florian.db (memlog, riwayat memori mati): %v\n", err)
 	} else {
 		memlog.Start(context.Background(), store.MemLog())
+	}
+
+	// ==========================================================
+	// 0e6. Statistik pemakaian command (data/florian.db, tabel
+	//     command_stats). Fail-soft seperti CRM: init gagal = statistik
+	//     mati, bot tetap jalan.
+	// ==========================================================
+	if err := store.InitCommandStatsDB("data/florian.db"); err != nil {
+		logfmt.Warn("gagal inisialisasi florian.db (cmdstats, statistik mati): %v\n", err)
+	}
+
+	// ==========================================================
+	// 0e7. Peta LID owner (data/florian.db, tabel owner_lids) — pengganti
+	//     owner_lids.json. Fail-soft; lalu sinkronkan peta dari JSON ke DB
+	//     sekali supaya DB jadi sumber utama.
+	// ==========================================================
+	if err := store.InitOwnerLidsDB(); err != nil {
+		logfmt.Warn("gagal inisialisasi florian.db (owner_lids): %v\n", err)
+	} else {
+		plugins.SyncOwnerLIDsWithDB(context.Background())
 	}
 
 	// Penyapu sesi idle → ringkas background. Hidup seumur proses;

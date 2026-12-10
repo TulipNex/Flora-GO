@@ -114,8 +114,8 @@ func handleBackup(ctx context.Context, mctx *store.MessageContext) error {
 	}
 }
 
-// listDBFiles mengembalikan semua file data/*.db (grup, ai, finance, crm,
-// absensi, session, plus per-clone) terurut.
+// listDBFiles mengembalikan semua file data/*.db (florian, session, plus
+// per-clone) terurut.
 func listDBFiles() ([]string, error) {
 	paths, err := filepath.Glob(filepath.Join(backupDataDir, "*.db"))
 	if err != nil {
@@ -253,7 +253,7 @@ func backupByNumber(ctx context.Context, mctx *store.MessageContext) error {
 // backupGet snapshot satu file DB → dikirim sebagai .db.
 func backupGet(ctx context.Context, mctx *store.MessageContext) error {
 	if len(mctx.Args) < 2 {
-		return store.ReplyText(ctx, mctx, "Format: .backup get <nama>\nContoh: .backup get group.db")
+		return store.ReplyText(ctx, mctx, "Format: .backup get <nama>\nContoh: .backup get florian.db")
 	}
 	want := filepath.Base(strings.TrimSpace(strings.Join(mctx.Args[1:], " ")))
 	paths, err := listDBFiles()

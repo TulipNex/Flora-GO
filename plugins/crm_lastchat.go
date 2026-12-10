@@ -33,7 +33,7 @@ func handleLastChat(ctx context.Context, mctx *store.MessageContext) error {
 		}
 	}
 	if store.CRM() == nil {
-		return store.ReplyText(ctx, mctx, "Arsip mati (crm.db tidak terbuka).")
+		return store.ReplyText(ctx, mctx, "Arsip mati (florian.db tidak terbuka).")
 	}
 	rows, err := store.CRM().RecentByChat(mctx.Chat.String(), n)
 	if err != nil {

@@ -75,6 +75,46 @@ func saveOwnerLIDs() {
 	_ = os.WriteFile(ownerLIDsPath(), data, 0644)
 }
 
+// SyncOwnerLIDsWithDB mempromosikan peta LID owner dari JSON ke database:
+// kalau tabel owner_lids masih kosong, isi dari peta in-memory (yang dimuat
+// dari owner_lids.json saat init); lalu muat ulang peta dari DB supaya DB
+// jadi sumber utama. Dipanggil sekali di main.go setelah InitOwnerLidsDB.
+// Gagal = diam (JSON tetap jadi fallback).
+func SyncOwnerLIDsWithDB(ctx context.Context) {
+	db := store.GroupsSafe()
+	if db == nil {
+		return
+	}
+	ownerLIDsMu.RLock()
+	mem := make(map[string]string, len(ownerLIDs))
+	for lid, pn := range ownerLIDs {
+		mem[lid] = pn
+	}
+	ownerLIDsMu.RUnlock()
+	if existing, err := db.ListOwnerLIDs(ctx); err == nil && len(existing) == 0 && len(mem) > 0 {
+		if n, err := db.SeedOwnerLIDs(ctx, mem); err == nil && n > 0 {
+			logfmt.Info("owner_lids: seed %d baris dari owner_lids.json.\n", n)
+		}
+	}
+	fresh, err := db.ListOwnerLIDs(ctx)
+	if err != nil || len(fresh) == 0 {
+		return
+	}
+	// Gabung: DB menang; entri yang cuma ada di memori ikut dipertahankan
+	// dan ditulis balik ke DB supaya tidak hilang saat restart.
+	for lid, pn := range mem {
+		if _, ok := fresh[lid]; !ok {
+			fresh[lid] = pn
+		}
+	}
+	if _, err := db.SeedOwnerLIDs(ctx, fresh); err != nil {
+		logfmt.Warn("owner_lids: gagal tulis balik: %v\n", err)
+	}
+	ownerLIDsMu.Lock()
+	ownerLIDs = fresh
+	ownerLIDsMu.Unlock()
+}
+
 func isOwnerPNString(pn string) bool {
 	for _, owner := range config.OwnerNumbers {
 		if pn == owner {
@@ -101,6 +141,12 @@ func learnOwnerLID(mctx *store.MessageContext, pn types.JID) {
 	}
 	ownerLIDsMu.Unlock()
 	if !known {
+		// Simpan ke DB (sumber utama); kalau gagal, fallback ke JSON.
+		if db := store.GroupsSafe(); db != nil {
+			if err := db.LearnOwnerLID(context.Background(), lidUser, pnUser); err == nil {
+				return
+			}
+		}
 		saveOwnerLIDs()
 	}
 }

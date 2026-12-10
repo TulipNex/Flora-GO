@@ -11,7 +11,7 @@ import (
 // IsAutodownloadOn true kalau autodownload aktif untuk chat ini.
 func (g *GroupDB) IsAutodownloadOn(ctx context.Context, chatJID string) (bool, error) {
 	var val int
-	err := g.db.QueryRowContext(ctx, `SELECT enabled FROM autodownload WHERE chat_jid = ?`, chatJID).Scan(&val)
+	err := g.db.QueryRowContext(ctx, `SELECT autodownload_enabled FROM group_config WHERE chat_jid = ?`, chatJID).Scan(&val)
 	if err != nil {
 		if isNoRowsError(err) {
 			return false, nil
@@ -28,7 +28,7 @@ func (g *GroupDB) SetAutodownload(ctx context.Context, chatJID string, on bool) 
 		val = 1
 	}
 	_, err := g.db.ExecContext(ctx, `
-		INSERT INTO autodownload (chat_jid, enabled) VALUES (?, ?)
+		INSERT INTO group_config (chat_jid, autodownload_enabled) VALUES (?, ?)
 		ON CONFLICT(chat_jid) DO UPDATE SET enabled = excluded.enabled, updated_at = strftime('%s','now')
 	`, chatJID, val)
 	return err

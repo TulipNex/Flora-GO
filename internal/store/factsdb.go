@@ -7,7 +7,7 @@ import (
 )
 
 // InitFactsDB membuat tabel user_facts di database yang sama dengan
-// ai_history (data/ai.db). Sengaja TIDAK membuka koneksi baru — reuse
+// ai_history (data/florian.db). Sengaja TIDAK membuka koneksi baru — reuse
 // aiDB yang sudah diinisialisasi lewat InitAIDB, supaya tidak perlu
 // panggilan Init terpisah lagi di main.go dan tidak ada dua *sql.DB
 // bersaing mengunci file yang sama.

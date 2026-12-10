@@ -14,7 +14,7 @@ import (
 // file yang dihapus + byte yang dibebaskan.
 func PrunePhotos(ctx context.Context, users *store.UsersDB, maxFiles, maxBytes int) (int, int64, error) {
 	if users == nil {
-		return 0, 0, fmt.Errorf("users.db mati")
+		return 0, 0, fmt.Errorf("florian.db mati")
 	}
 	if maxFiles <= 0 {
 		maxFiles = 5000

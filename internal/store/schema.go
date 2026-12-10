@@ -1,7 +1,8 @@
 package store
 
 // schema.go — fondasi skema & versi untuk semua database milik bot sendiri
-// (group, ai, finance, crm, absensi, dan group DB per clone). Database auth
+// (group, ai, finance, crm, absensi, users, memlog — kini satu file
+// data/florian.db — dan group DB per clone). Database auth
 // whatsmeow (data/session.db) punya framework migrasinya sendiri; file ini
 // hanya untuk DB yang dibuka lewat openSQLite.
 //
@@ -26,17 +27,15 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Versi skema per file database. Naikkan angka ini saat menambah/mengubah
-// skema file terkait (dan tambahkan ALTER-nya di pemanggil applySchema).
-const (
-	groupSchemaVersion   = 3
-	aiSchemaVersion      = 1
-	financeSchemaVersion = 5
-	crmSchemaVersion     = 1
-	absensiSchemaVersion = 1
-	usersSchemaVersion   = 1
-	memlogSchemaVersion  = 1
-)
+// Versi skema file database gabungan (data/florian.db). Naikkan angka ini
+// saat menambah/mengubah skema tabel mana pun di file gabungan (dan
+// tambahkan ALTER-nya di Init terkait). Lini versi per-file yang lama sudah
+// tidak dipakai lagi sejak konsolidasi.
+const florianSchemaVersion = 2
+
+// Versi skema file group DB per clone (data/group-<token>.db). Dipakai
+// openGroupDBFile; database utama memakai florianSchemaVersion.
+const groupSchemaVersion = 5
 
 // openSQLite membuka file SQLite dengan PRAGMA standar bot dan memastikan
 // koneksinya hidup (Ping). Error dikembalikan mentah; pemanggil membungkusnya

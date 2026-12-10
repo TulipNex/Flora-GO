@@ -11,7 +11,7 @@ import (
 // Absensi presensi via live location: patokan koordinat per grup, sesi
 // buka/tutup (manual/jadwal), catatan kehadiran per pengirim, ekspor xlsx.
 //
-// Skema ditulis mengikuti konvensi DB repo (file sendiri data/absensi.db,
+// Skema ditulis mengikuti konvensi DB repo (kini gabungan data/florian.db,
 // DSN WAL + busy_timeout, CREATE TABLE IF NOT EXISTS, upsert ON CONFLICT).
 // Fail-soft seperti CRM: init gagal = Absensi() nil dan semua method
 // nil-guard — absensi tak boleh membunuh bot.
@@ -66,7 +66,7 @@ const DefaultAbsensiRadiusM = 20.0
 // patokan baru dan fallback bila nilai korup.
 const DefaultAbsensiDurasi = 60
 
-// AbsensiDB membungkus koneksi SQLite arsip absensi (data/absensi.db).
+// AbsensiDB membungkus koneksi SQLite arsip absensi (data/florian.db).
 type AbsensiDB struct {
 	db *sql.DB
 }
@@ -75,12 +75,12 @@ type AbsensiDB struct {
 // Boleh tetap nil (init gagal) — semua method nil-guard.
 var absensiDB *AbsensiDB
 
-// InitAbsensiDB membuka (atau membuat) data/absensi.db + tabel-tabelnya.
+// InitAbsensiDB membuka (atau membuat) data/florian.db + tabel-tabelnya.
 // Dipanggil sekali di main.go; error membuat main lanjut tanpa absensi.
 func InitAbsensiDB(path string) error {
 	db, err := openSQLite(path)
 	if err != nil {
-		return fmt.Errorf("gagal membuka absensi.db: %w", err)
+		return fmt.Errorf("gagal membuka florian.db: %w", err)
 	}
 	schema := `
 	CREATE TABLE IF NOT EXISTS absensi_config (
@@ -130,7 +130,7 @@ func InitAbsensiDB(path string) error {
 		`ALTER TABLE absensi_config ADD COLUMN radius_m REAL NOT NULL DEFAULT 20`,
 		`ALTER TABLE absensi_config ADD COLUMN default_durasi_min INTEGER NOT NULL DEFAULT 60`,
 	}
-	if err := applySchema(db, "absensi.db", schema, alters, absensiSchemaVersion); err != nil {
+	if err := applySchema(db, "florian.db", schema, alters, florianSchemaVersion); err != nil {
 		return err
 	}
 	absensiDB = &AbsensiDB{db: db}

@@ -35,7 +35,7 @@ import (
 // crmMaxRows adalah cap global isi tabel (keputusan owner: 200 terbaru).
 const crmMaxRows = 200
 
-// CRMDB membungkus koneksi SQLite khusus arsip pesan (data/crm.db).
+// CRMDB membungkus koneksi SQLite khusus arsip pesan (data/florian.db).
 // Terpisah dari session/group/ai/finance supaya tidak saling mengganggu.
 type CRMDB struct {
 	db *sql.DB
@@ -45,13 +45,13 @@ type CRMDB struct {
 // Boleh tetap nil (init gagal) — semua method nil-guard.
 var crmDB *CRMDB
 
-// InitCRMDB membuka (atau membuat) data/crm.db + tabel messages. Dipanggil
+// InitCRMDB membuka (atau membuat) data/florian.db + tabel messages. Dipanggil
 // sekali di main.go. Error dikembalikan ke main yang memutuskan fail-soft
 // (Warn + lanjut tanpa arsip), TIDAK panic seperti DB operasional.
 func InitCRMDB(path string) error {
 	db, err := openSQLite(path)
 	if err != nil {
-		return fmt.Errorf("gagal membuka crm.db: %w", err)
+		return fmt.Errorf("gagal membuka florian.db: %w", err)
 	}
 	schema := `
 	CREATE TABLE IF NOT EXISTS crm_messages (
@@ -65,13 +65,13 @@ func InitCRMDB(path string) error {
 	CREATE INDEX IF NOT EXISTS idx_crm_chat_ts ON crm_messages(chat, ts);
 	CREATE INDEX IF NOT EXISTS idx_crm_id ON crm_messages(id);
 	`
-	if err := applySchema(db, "crm.db", schema, nil, crmSchemaVersion); err != nil {
+	if err := applySchema(db, "florian.db", schema, nil, florianSchemaVersion); err != nil {
 		return err
 	}
 	crmDB = &CRMDB{db: db}
 	// Sapu startup: pastikan tidak melebihi cap sejak awal (mis. DB lama).
 	if err := crmDB.Prune(); err != nil {
-		return fmt.Errorf("gagal prune awal crm.db: %w", err)
+		return fmt.Errorf("gagal prune awal florian.db: %w", err)
 	}
 	// Nyalakan satu worker arsip yang melayani seluruh penulisan berikutnya.
 	startArchiveWorker(crmDB)
