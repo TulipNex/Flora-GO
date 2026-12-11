@@ -66,51 +66,73 @@ const (
 )
 
 const sbprUsage = "*SBPR - Send Batch Private Relay*\n" +
-	"Satu batch, satu gelembung \"menunggu pesan\".\n" +
 	"Tiap target baca isinya sendiri.\n" +
 	"\n" +
 	"Command hanya via chat private ke bot.\n" +
-	"Grup target memakai ID dari .listgrup.\n" +
-	"Target memakai nomor telepon.\n" +
+	"Grup pakai ID dari .listgrup, target pakai nomor telepon.\n" +
+	"\n" +
+	"`Format dasar`\n" +
+	".sbpr <id> [argumen]\n" +
+	"\n" +
+	"---------------\n" +
+	"\n" +
+	"*ARGUMEN*\n" +
 	"\n" +
 	"`Teks`\n" +
-	"Format : .sbpr <id> <nomor> <teks>\n" +
-	"Output : bubble personal ke target\n" +
+	"Kirim teks personal ke target.\n" +
 	"\n" +
-	"Format : .sbpr <id> <nomor1> <nomor2> Halo {nama}!\n" +
-	"Output : tiap target baca isinya sendiri\n" +
+	"<nomor...> <teks>\n" +
 	"\n" +
-	"```\n" +
-	"ID    : dari .listgrup\n" +
-	"Nomor : 628xxx → +62 8xx xxx\n" +
-	"Teks  : {nama}, {nomor}\n" +
-	"```\n" +
+	"```ID    : dari .listgrup\n" +
+	"Nomor : 628xxx tanpa +\n" +
+	"Teks  : {nama}, {nomor}```\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Sapa`\n" +
-	"Format : .sbpr sapa <id> [teks]\n" +
-	"Output : semua member dapat sapaan personal\n" +
+	"Sapaan personal ke semua member.\n" +
+	"\n" +
+	"sapa <id> [teks]\n" +
+	"\n" +
+	"> Tanpa [teks], pakai \"Halo {nama}!\"\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Foto`\n" +
-	"Format : .sbpr getpp <id> [nomor...]\n" +
-	"Output : foto profil target (tiap orang lihat fotonya sendiri)\n" +
+	"Tiap target terima foto profilnya sendiri.\n" +
+	"\n" +
+	"getpp <id> [nomor...]\n" +
+	"\n" +
+	"> Tanpa [nomor], ke semua member.\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Status`\n" +
-	"Format : .sbpr status [id]\n" +
-	"Output : progres batch terakhir\n" +
+	"Progres batch terakhir.\n" +
+	"\n" +
+	"status [id]\n" +
+	"\n" +
+	"> Tanpa [id], ringkasan semua grup.\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Profile`\n" +
-	"Format : .sbprprofile <id> [caption]\n" +
-	"Output : foto profil semua member\n" +
+	"Foto profil semua member.\n" +
 	"\n" +
-	"```\n" +
-	"Target : nomor HP\n" +
-	"Maks   : 300/kirim, otomatis di-chunk\n" +
-	"```\n" +
+	".sbprprofile <id> [caption]\n" +
 	"\n" +
-	"*Catatan*\n" +
+	"> Semua teks setelah <id> jadi caption.\n" +
+	"\n" +
+	"---------------\n" +
+	"\n" +
+	"`Catatan`\n" +
+	"- Non-target tidak melihat apa-apa\n" +
 	"- Target di atas 300 otomatis di-chunk per 300\n" +
+	"- Grup mode LID: sync dulu (.userdb sync) supaya nomor ketemu\n" +
 	"- ID grup lihat .listgrup\n" +
-	"- Command hanya via chat private ke bot"
+	"- Command hanya via chat private ke bot\n" +
+	"\n" +
+	"---------------"
 
 // sbprBatch melacak progres satu batch (dibaca .sbpr status).
 type sbprBatch struct {

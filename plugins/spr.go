@@ -661,71 +661,103 @@ func sprPrivateSendHook(ctx context.Context, mctx *store.MessageContext, msg *wa
 // ---------------------------------------------------------------------------
 
 const sprUsage = "*SPR - Send Private Reply*\n" +
-	"Bisik ke target di dalam grup. Target baca isi asli,\n" +
-	"anggota lain tidak.\n" +
+	"Bisik ke target di grup. Hanya target baca isi asli.\n" +
 	"\n" +
 	"Command hanya via chat private ke bot.\n" +
-	"Grup target memakai ID dari .listgrup.\n" +
-	"Target memakai nomor telepon.\n" +
+	"Grup pakai ID dari .listgrup, target pakai nomor telepon.\n" +
+	"\n" +
+	"`Format dasar`\n" +
+	".spr <id> [argumen]\n" +
+	"\n" +
+	"---------------\n" +
+	"\n" +
+	"*ARGUMEN*\n" +
 	"\n" +
 	"`Aturan`\n" +
-	"Format : .spr <id> <nomor> <pesan>\n" +
-	"Output : satu bubble privat ke target\n" +
+	"Kirim satu bubble privat ke target.\n" +
 	"\n" +
-	"```\n" +
-	"ID    : dari .listgrup\n" +
-	"Nomor : 628xxx → +62 8xx xxx\n" +
-	"Pesan : teks biasa\n" +
-	"```\n" +
+	"<nomor> <pesan>\n" +
+	"\n" +
+	"```ID    : dari .listgrup\n" +
+	"Nomor : 628xxx tanpa +\n" +
+	"Pesan : teks biasa```\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Decoy`\n" +
-	"Format : .spr <id> <nomor> <asli> | <decoy>\n" +
-	"Output : target baca asli, lainnya baca decoy\n" +
+	"Target baca asli, lainnya baca decoy.\n" +
+	"\n" +
+	"<nomor> <asli> | <decoy>\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Media`\n" +
-	"Reply ke pesan media (atau lampirkan media ke command) →\n" +
-	"SPR mengirim media itu ke target. Teks setelah target jadi caption.\n" +
+	"Reply ke pesan media (atau lampirkan media ke command) → SPR mengirim media itu ke target. Teks setelah target jadi caption.\n" +
+	"\n" +
+	"<nomor> <caption>\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Hide`\n" +
-	"Format : .spr <id> <nomor> <pesan> -hide\n" +
-	"Output : non-target tidak melihat indikator gagal dekripsi (default)\n" +
-	"Format : .spr <id> <nomor> <pesan> -showfail\n" +
-	"Output : non-target melihat indikator gagal dekripsi\n" +
+	"Non-target tidak melihat apa-apa.\n" +
+	"\n" +
+	"<nomor> <pesan> [mode]\n" +
+	"\n" +
+	"```-hide     : sembunyi total\n" +
+	"-showfail : tampil menunggu```\n" +
+	"\n" +
+	"> Tanpa [mode], dianggap -hide.\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Device`\n" +
-	"Format : ... -primary / -secondary / -alldevices\n" +
-	"Output : filter perangkat target (default all)\n" +
+	"Pilih perangkat target yang menerima pesan.\n" +
+	"\n" +
+	"<nomor> <pesan> [device]\n" +
+	"\n" +
+	"```-alldevices : semua\n" +
+	"-primary    : utama\n" +
+	"-secondary  : tertaut```\n" +
+	"\n" +
+	"> Argumen kosong akan dianggap sebagai -alldevices.\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Multi`\n" +
-	"Format : .spr <id> -i <nomor...> <pesan>\n" +
-	"Output : satu bubble privat ke target yang disebut\n" +
+	"Kirim ke beberapa target sekaligus.\n" +
 	"\n" +
-	"Format : .spr <id> -e <nomor> <pesan>\n" +
-	"Output : satu bubble ke semua kecuali nomor itu\n" +
+	"[-i | -e] <nomor...> <pesan>\n" +
 	"\n" +
-	"Format : .spr <id> -i <nomor1> -e <nomor2> <pesan>\n" +
-	"Output : satu bubble ke target terpilih\n" +
+	"```-i      : hanya disebut\n" +
+	"-e      : kecuali nomor```\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Semua`\n" +
-	"Format : .spr <id> -all <pesan>\n" +
-	"Output : semua member grup (tanpa kecuali)\n" +
+	"Kirim ke semua member grup.\n" +
 	"\n" +
-	"Format : .spr <id> -all -e <nomor> <pesan>\n" +
-	"Output : semua member kecuali nomor itu\n" +
+	"-all <pesan> [-e <nomor>]\n" +
 	"\n" +
-	"```\n" +
-	"Target : nomor HP → @me\n" +
-	"Maks   : 300/kirim, otomatis di-chunk\n" +
-	"```\n" +
+	"```Target : nomor, @me```\n" +
+	"\n" +
+	"> Maks: 300/kirim, otomatis di-chunk\n" +
+	"\n" +
+	"---------------\n" +
 	"\n" +
 	"`Debug`\n" +
-	"Format : .spr <id> debug\n" +
-	"Output : info teknis grup\n" +
+	"Tampilkan info teknis grup.\n" +
 	"\n" +
-	"*Catatan*\n" +
-	"- Tanpa decoy: non-target stuck \"menunggu pesan\"\n" +
+	"debug\n" +
+	"\n" +
+	"---------------\n" +
+	"\n" +
+	"`Catatan`\n" +
+	"- Tanpa decoy: non-target tidak melihat apa-apa\n" +
 	"- Dengan decoy: non-target melihat decoy\n" +
-	"- Command hanya via chat private ke bot"
+	"- Grup mode LID: sync dulu (.userdb sync) supaya nomor ketemu\n" +
+	"- Command hanya via chat private ke bot\n" +
+	"\n" +
+	"---------------"
 
 func handleSPR(ctx context.Context, mctx *store.MessageContext) error {
 	if msg := requireOwner(mctx); msg != "" {
@@ -780,7 +812,7 @@ func handleSPR(ctx context.Context, mctx *store.MessageContext) error {
 		if len(failInc) > 0 {
 			detail = " Target tak dikenal: " + strings.Join(failInc, " ")
 		}
-		return store.ReplyText(ctx, mctx, "Tak ada target valid. Tag member (@user) atau reply pesannya."+detail+"\n\n"+sprUsage)
+		return store.ReplyText(ctx, mctx, "Tak ada target valid. Tulis nomornya (628xxx) atau tag member (@user)."+detail+"\n\n"+sprUsage)
 	}
 	hasMedia := sprSourceMediaMessage(mctx) != nil
 	if p.message == "" && !hasMedia && !(p.hasDecoy && p.decoy != "") {
