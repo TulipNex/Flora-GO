@@ -51,7 +51,7 @@ func handleRun(ctx context.Context, mctx *store.MessageContext) error {
 	if err != nil {
 		return store.ReplyText(ctx, mctx, err.Error())
 	}
-	resp, err := store.SendMessage(ctx, mctx,  out)
+	resp, err := store.SendMessage(ctx, mctx, out)
 	if err != nil {
 		return store.ReplyText(ctx, mctx, fmt.Sprintf("Gagal kirim ulang (%s): %v", tipe, err))
 	}
@@ -168,10 +168,56 @@ func hasRunContent(msg *waE2E.Message) bool {
 		msg.ContactMessage != nil ||
 		msg.ContactsArrayMessage != nil ||
 		msg.PollCreationMessage != nil ||
+		msg.InteractiveMessage != nil ||
+		msg.TemplateMessage != nil ||
+		msg.ButtonsMessage != nil ||
+		msg.ListMessage != nil ||
 		msg.EphemeralMessage != nil ||
 		msg.ViewOnceMessage != nil ||
 		msg.ViewOnceMessageV2 != nil ||
 		msg.ViewOnceMessageV2Extension != nil
+}
+
+// forwardContextInfo mengembalikan ContextInfo yang HANYA berisi atribusi
+// forward (isForwarded, forwardingScore, forwardOrigin, info newsletter /
+// bisnis / AI-bot) — dipakai .run supaya pesan kirim ulang tetap tampil
+// "Diteruskan" + nama channel + tombol "Lihat saluran". Semua yang lain
+// (quote, stanzaID, mention, dsb) tetap dibuang. Nil bila tak ada info
+// forward sama sekali, supaya tidak ada ContextInfo kosong yang terkirim.
+func forwardContextInfo(ci *waE2E.ContextInfo) *waE2E.ContextInfo {
+	if ci == nil {
+		return nil
+	}
+	out := &waE2E.ContextInfo{}
+	keep := false
+	if ci.IsForwarded != nil {
+		out.IsForwarded = ci.IsForwarded
+		keep = true
+	}
+	if ci.ForwardingScore != nil {
+		out.ForwardingScore = ci.ForwardingScore
+		keep = true
+	}
+	if ci.GetForwardOrigin() != waE2E.ContextInfo_UNKNOWN {
+		out.ForwardOrigin = ci.ForwardOrigin
+		keep = true
+	}
+	if ci.ForwardedNewsletterMessageInfo != nil {
+		out.ForwardedNewsletterMessageInfo = ci.ForwardedNewsletterMessageInfo
+		keep = true
+	}
+	if ci.BusinessMessageForwardInfo != nil {
+		out.BusinessMessageForwardInfo = ci.BusinessMessageForwardInfo
+		keep = true
+	}
+	if ci.ForwardedAiBotMessageInfo != nil {
+		out.ForwardedAiBotMessageInfo = ci.ForwardedAiBotMessageInfo
+		keep = true
+	}
+	if !keep {
+		return nil
+	}
+	return out
 }
 
 // sanitizeRunMessage membangun salinan kirim-ulang dari pesan sumber:
@@ -180,7 +226,9 @@ func hasRunContent(msg *waE2E.Message) bool {
 // orang lain — dikirim ulang = error/rusak) dan messageContextInfo
 // (stanzaID basi, quote basi, secret lama). Tipe di luar allowlist ditolak
 // eksplisit (protocol/reaction/vote-terenkripsi/event/dll bukan konten
-// yang layak diduplikat).
+// yang layak diduplikat). Yang DIKECUALIKAN dari pembuangan: atribusi
+// forward (lihat forwardContextInfo) — kirim ulang tetap tampil
+// "Diteruskan" + nama channel + tombol "Lihat saluran".
 func sanitizeRunMessage(src *waE2E.Message) (*waE2E.Message, string, error) {
 	m := store.UnwrapMessage(src)
 	if m == nil {
@@ -191,19 +239,19 @@ func sanitizeRunMessage(src *waE2E.Message) (*waE2E.Message, string, error) {
 		return &waE2E.Message{Conversation: m.Conversation}, "teks", nil
 	case m.ExtendedTextMessage != nil:
 		e := proto.Clone(m.ExtendedTextMessage).(*waE2E.ExtendedTextMessage)
-		e.ContextInfo = nil
+		e.ContextInfo = forwardContextInfo(e.ContextInfo)
 		return &waE2E.Message{ExtendedTextMessage: e}, "teks", nil
 	case m.ImageMessage != nil:
 		img := proto.Clone(m.ImageMessage).(*waE2E.ImageMessage)
-		img.ContextInfo = nil
+		img.ContextInfo = forwardContextInfo(img.ContextInfo)
 		return &waE2E.Message{ImageMessage: img}, "gambar", nil
 	case m.VideoMessage != nil:
 		vid := proto.Clone(m.VideoMessage).(*waE2E.VideoMessage)
-		vid.ContextInfo = nil
+		vid.ContextInfo = forwardContextInfo(vid.ContextInfo)
 		return &waE2E.Message{VideoMessage: vid}, "video", nil
 	case m.AudioMessage != nil:
 		aud := proto.Clone(m.AudioMessage).(*waE2E.AudioMessage)
-		aud.ContextInfo = nil
+		aud.ContextInfo = forwardContextInfo(aud.ContextInfo)
 		kind := "audio"
 		if aud.GetPTT() {
 			kind = "voice note"
@@ -211,29 +259,31 @@ func sanitizeRunMessage(src *waE2E.Message) (*waE2E.Message, string, error) {
 		return &waE2E.Message{AudioMessage: aud}, kind, nil
 	case m.DocumentMessage != nil:
 		doc := proto.Clone(m.DocumentMessage).(*waE2E.DocumentMessage)
-		doc.ContextInfo = nil
+		doc.ContextInfo = forwardContextInfo(doc.ContextInfo)
 		return &waE2E.Message{DocumentMessage: doc}, "dokumen", nil
 	case m.StickerMessage != nil:
 		stk := proto.Clone(m.StickerMessage).(*waE2E.StickerMessage)
-		stk.ContextInfo = nil
+		stk.ContextInfo = forwardContextInfo(stk.ContextInfo)
 		return &waE2E.Message{StickerMessage: stk}, "stiker", nil
 	case m.LocationMessage != nil:
 		loc := proto.Clone(m.LocationMessage).(*waE2E.LocationMessage)
-		loc.ContextInfo = nil
+		loc.ContextInfo = forwardContextInfo(loc.ContextInfo)
 		return &waE2E.Message{LocationMessage: loc}, "lokasi", nil
 	case m.ContactMessage != nil:
 		return &waE2E.Message{ContactMessage: &waE2E.ContactMessage{
 			DisplayName: proto.String(m.ContactMessage.GetDisplayName()),
 			Vcard:       proto.String(m.ContactMessage.GetVcard()),
+			ContextInfo: forwardContextInfo(m.ContactMessage.GetContextInfo()),
 		}}, "kontak", nil
 	case m.ContactsArrayMessage != nil:
 		return &waE2E.Message{ContactsArrayMessage: &waE2E.ContactsArrayMessage{
 			DisplayName: proto.String(m.ContactsArrayMessage.GetDisplayName()),
 			Contacts:    m.ContactsArrayMessage.GetContacts(),
+			ContextInfo: forwardContextInfo(m.ContactsArrayMessage.GetContextInfo()),
 		}}, "kontak", nil
 	case m.PollCreationMessage != nil:
 		p := proto.Clone(m.PollCreationMessage).(*waE2E.PollCreationMessage)
-		p.ContextInfo = nil
+		p.ContextInfo = forwardContextInfo(p.ContextInfo)
 		// Secret FRESH (32-byte acak) supaya vote ke pesan baru ini bisa
 		// didekripsi — secret lama milik pesan asal tak berlaku.
 		secret := make([]byte, 32)
@@ -244,6 +294,28 @@ func sanitizeRunMessage(src *waE2E.Message) (*waE2E.Message, string, error) {
 			PollCreationMessage: p,
 			MessageContextInfo:  &waE2E.MessageContextInfo{MessageSecret: secret},
 		}, "polling", nil
+	case m.InteractiveMessage != nil:
+		im := proto.Clone(m.InteractiveMessage).(*waE2E.InteractiveMessage)
+		im.ContextInfo = forwardContextInfo(im.ContextInfo)
+		label := "interaktif"
+		if im.GetCarouselMessage() != nil {
+			label = "carousel"
+		} else if im.GetBloksWidget() != nil {
+			label = "a2ui"
+		}
+		return &waE2E.Message{InteractiveMessage: im}, label, nil
+	case m.TemplateMessage != nil:
+		tm := proto.Clone(m.TemplateMessage).(*waE2E.TemplateMessage)
+		tm.ContextInfo = forwardContextInfo(tm.ContextInfo)
+		return &waE2E.Message{TemplateMessage: tm}, "template", nil
+	case m.ButtonsMessage != nil:
+		bm := proto.Clone(m.ButtonsMessage).(*waE2E.ButtonsMessage)
+		bm.ContextInfo = forwardContextInfo(bm.ContextInfo)
+		return &waE2E.Message{ButtonsMessage: bm}, "tombol", nil
+	case m.ListMessage != nil:
+		lm := proto.Clone(m.ListMessage).(*waE2E.ListMessage)
+		lm.ContextInfo = forwardContextInfo(lm.ContextInfo)
+		return &waE2E.Message{ListMessage: lm}, "list", nil
 	default:
 		tipe, _ := store.DescribeMessage(m)
 		return nil, "", fmt.Errorf(".run belum mendukung tipe %s.", tipe)

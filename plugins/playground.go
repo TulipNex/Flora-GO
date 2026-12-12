@@ -118,10 +118,10 @@ func playUsage(part string) string {
 	if all || part == "carousel" || part == "kartu" {
 		sb.WriteString(Section("Carousel",
 			"`slot: carousel`",
-			"`+ card | Judul | Isi`",
+			"`+ card | Judul | Isi | https://url-gambar` · URL gambar header opsional (http/https, maks 4 MB)",
 			"`+ cta ...` setelah `+ card` menempel ke kartu terakhir",
 			"`- card 1` · hapus kartu pertama",
-			Hint("1-10 kartu. CTA di luar kartu ditolak — tulis setelah kartunya."),
+			Hint("1-10 kartu. CTA di luar kartu ditolak — tulis setelah kartunya. Gambar header membantu kartu tampil penuh."),
 		))
 	}
 

@@ -80,6 +80,7 @@ type playRow struct {
 type playCard struct {
 	title   string
 	body    string
+	image   string
 	buttons []playButton
 }
 
@@ -205,11 +206,14 @@ func playParseAdd(sp *playSpec, line string, ln int) []string {
 		return playAppendRow(sp, args, ln)
 	case "card":
 		if len(args) == 0 || args[0] == "" {
-			return []string{playErrf(ln, "format: + card | judul | isi")}
+			return []string{playErrf(ln, "format: + card | judul | isi | https://url-gambar")}
 		}
 		card := playCard{title: args[0]}
 		if len(args) > 1 {
 			card.body = args[1]
+		}
+		if len(args) > 2 {
+			card.image = args[2]
 		}
 		sp.cards = append(sp.cards, card)
 		return nil
@@ -542,6 +546,7 @@ func playValidateInteractive(sp *playSpec) []string {
 			if strings.TrimSpace(c.title) == "" {
 				errs = append(errs, label+": judul wajib")
 			}
+			errs = append(errs, playCheckURL(c.image, label+" gambar")...)
 			errs = append(errs, playValidateButtons(c.buttons, label)...)
 		}
 	default:

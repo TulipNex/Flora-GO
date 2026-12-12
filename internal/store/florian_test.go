@@ -7,7 +7,7 @@ import (
 )
 
 // TestConsolidatedFlorianDB memverifikasi konsolidasi: semua Init subsistem
-// dibuka di SATU file yang sama (seperti main.go), ke-27 tabel ada,
+// dibuka di SATU file yang sama (seperti main.go), ke-28 tabel ada,
 // user_version == florianSchemaVersion, dan tulis-baca tiap subsistem jalan
 // tanpa saling mengganggu.
 func TestConsolidatedFlorianDB(t *testing.T) {
@@ -56,14 +56,18 @@ func TestConsolidatedFlorianDB(t *testing.T) {
 	if err := InitOwnerLidsDB(); err != nil {
 		t.Fatalf("InitOwnerLidsDB: %v", err)
 	}
+	if err := InitBridgeDB(path); err != nil {
+		t.Fatalf("InitBridgeDB: %v", err)
+	}
+	defer bridgeDB.db.Close()
 
 	// Versi gabungan.
 	if v, _ := schemaVersion(groupDB.db); v != florianSchemaVersion {
 		t.Fatalf("user_version = %d, mau %d", v, florianSchemaVersion)
 	}
 
-	// Ke-27 tabel dari semua subsistem ada (lists + group_config menggantikan
-	// 7 tabel lama; owner_lids + command_stats tambahan).
+	// Ke-28 tabel dari semua subsistem ada (lists + group_config menggantikan
+	// 7 tabel lama; owner_lids + command_stats + bridge_jobs tambahan).
 	wantTables := []string{
 		"group_config", "lists", "bot_settings",
 		"user_warnings", "scheduled_calls",
@@ -78,6 +82,7 @@ func TestConsolidatedFlorianDB(t *testing.T) {
 		"mem_samples", "mem_events",
 		"owner_lids",
 		"command_stats",
+		"bridge_jobs",
 	}
 	for _, tbl := range wantTables {
 		var n int

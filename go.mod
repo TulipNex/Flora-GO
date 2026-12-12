@@ -12,10 +12,11 @@ require (
 	github.com/ledongthuc/pdf v0.0.0-20260907135840-6c8c28e0e8a0
 	github.com/mdp/qrterminal/v3 v3.2.1
 	github.com/pdfcpu/pdfcpu v0.16.1
-	github.com/polymorfa/hypermeow v0.0.0-20261010085506-b0e8e85a4075
-	github.com/polymorfa/libsignal-protocol-go v0.2.3-0.20260806162910-a2adef2e8a11
+	github.com/polymorfa/hypermeow v0.0.0-20261204202936-441faed86d3a
+	github.com/polymorfa/libsignal-protocol-go v0.2.3-0.20261204115741-f1acc0eb51ba
 	github.com/purpshell/meowcaller v0.0.0-20261208073839-59cb69003f2b
 	github.com/robertkrimen/otto v0.5.1
+	github.com/rs/zerolog v1.35.1
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/xuri/excelize/v2 v2.11.0
 	golang.org/x/image v0.46.0
@@ -56,7 +57,6 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/richardlehane/mscfb v1.0.7 // indirect
 	github.com/richardlehane/msoleps v1.0.6 // indirect
-	github.com/rs/zerolog v1.35.1 // indirect
 	github.com/tam7t/hpkp v0.0.0-20160821193359-2b70b4024ed5 // indirect
 	github.com/tiendc/go-deepcopy v1.7.2 // indirect
 	github.com/xuri/efp v0.0.1 // indirect
@@ -76,15 +76,19 @@ require (
 )
 
 // replace hypermeow dengan clone lokal ter-patch (third_party/hypermeow,
-// pin 6e3f26d = require di atas). Dua perubahan kecil di send.go:
-//   1) buildNativeFlowBizNode selalu mengirim native_flow name="mixed"
-//      (paritas Baileys) karena derivasi nama dari tombol ditolak server
-//      (473/405).
-//   2) getButtonTypeFromMessage juga mengenali carouselMessage sebagai
-//      "native_flow" — patch EKSPERIMEN untuk .carouseltest (agar carousel
-//      ikut dapat node `biz`); hapus bila uji varian B tak diperlukan.
+// pin 441faed86d3a = require di atas, 4 Des 2026). Patch lokal:
+//   send.go: DecryptFailHide + DeviceMode di nodeExtraParams (SPR hide /
+//     filter device); AudioStickerMessage di getType/MediaType; mediatype
+//     "chat_theme" untuk ProtocolMessage ChatThemeSetting; BloksWidget ->
+//     native_flow di getButtonTypeFromMessage (A2UI); buildNativeFlowBizNode
+//     selalu name="mixed" (derivasi nama dari tombol ditolak server 473/405).
+//     (VARIAN B carousel->native_flow sudah jadi perilaku upstream sejak
+//     PR #70, jadi cabang eksperimennya tidak diterapkan ulang.)
+//   group.go: SetProfilePhoto (foto profil bot sendiri, tanpa target, timeout
+//     30 dtk) + perbaikan error path SetGroupPhoto.
+//   download.go/upload.go: MediaChatWallpaper + UploadChatWallpaper (tema chat).
 // Saat update fork: ulangi clone dangkal di pin baru + terapkan ulang patch
-// (diff kecil di send.go), lalu sesuaikan require + komentar ini.
+// (diff 4 file), lalu sesuaikan require + komentar ini.
 replace github.com/polymorfa/hypermeow => ./third_party/hypermeow
 
 // replace meowcaller dengan salinan lokal ter-patch (third_party/meowcaller, pin
