@@ -212,8 +212,9 @@ func main() {
 	}
 
 	// ==========================================================
-	// 0e3. Siapkan arsip pesan ala FIORA/CRM (data/florian.db, maks 200
-	//     terbaru global) untuk .lastchat/.crm/.insp. SENGAJA fail-soft
+	// 0e3. Siapkan arsip pesan ala FIORA/CRM (data/florian.db, retensi
+	//     1000/grup + 500/DM) untuk .lastchat/.crm/.insp + jembatan
+	//     Flora↔Florian. SENGAJA fail-soft
 	//     (Warn + lanjut tanpa arsip, BUKAN panic seperti DB operasional)
 	//     — forensik tidak boleh membunuh bot.
 	// ==========================================================
@@ -248,6 +249,15 @@ func main() {
 	// ==========================================================
 	if err := store.InitCommandStatsDB("data/florian.db"); err != nil {
 		logfmt.Warn("gagal inisialisasi florian.db (cmdstats, statistik mati): %v\n", err)
+	}
+
+	// ==========================================================
+	// 0e6b. Antrean job jembatan Flora↔Florian (data/florian.db, tabel
+	//     bridge_jobs). Fail-soft seperti CRM: init gagal = bridge mati,
+	//     bot tetap jalan.
+	// ==========================================================
+	if err := store.InitBridgeDB("data/florian.db"); err != nil {
+		logfmt.Warn("gagal inisialisasi florian.db (bridge, jembatan Flora mati): %v\n", err)
 	}
 
 	// ==========================================================
@@ -335,6 +345,10 @@ func main() {
 	//     heap/objek naik terus dibanding 24 jam sebelumnya, owner diberi
 	//     tahu sekali per hari. Sama posisinya dengan scheduler lain.
 	plugins.InitMemLogScheduler(client)
+
+	// 2b7. Poller jembatan Flora↔Florian: eksekusi job kirim dari tabel
+	// bridge_jobs (ditulis Flora lewat helper cmd/flora-bridge via SSH).
+	plugins.InitBridge(client)
 
 	// ==========================================================
 	// 2c. Jaga nomor bot tampil "online" (bukan "terakhir dilihat").

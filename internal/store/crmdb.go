@@ -20,9 +20,11 @@ import (
 //
 // Batasan sadar: tabel messages SAJA (tanpa tabel nodes mentah WS —
 // whatsmeow tidak mengekspos node mentah ke handler, jadi tidak ada yang
-// bisa disimpan), retensi 200 baris GLOBAL terbaru (keputusan owner),
-// dan kiriman media langsung bot tidak ikut terarsip (hanya helper teks
-// terpusat yang menulis lewat antrian arsip async).
+// bisa disimpan), retensi PER CHAT (keputusan owner 2026-12-12: 1000
+// terbaru per grup, 500 per DM — supaya DM owner tidak menggeser riwayat
+// grup, fondasi jembatan Flora↔Florian), dan kiriman media langsung bot
+// tidak ikut terarsip (hanya helper teks terpusat yang menulis lewat
+// antrian arsip async).
 //
 // Penulisan dipusatkan: pesan masuk & keluar sama-sama masuk SATU antrian
 // yang dilayani satu worker (lihat startArchiveWorker), bukan goroutine baru
@@ -32,8 +34,19 @@ import (
 // Fail-soft total: Init gagal = arsip mati, bot tetap jalan (CRM() nil,
 // semua method nil-guard). Arsip forensik tidak boleh membunuh bot.
 
-// crmMaxRows adalah cap global isi tabel (keputusan owner: 200 terbaru).
-const crmMaxRows = 200
+// Cap retensi arsip per chat (keputusan owner 2026-12-12).
+const (
+	crmGroupMaxRows = 1000 // per grup (@g.us)
+	crmDMMaxRows    = 500  // per DM (selain grup)
+)
+
+// crmCapForChat mengembalikan cap retensi untuk satu chat.
+func crmCapForChat(chat string) int {
+	if len(chat) > 5 && chat[len(chat)-5:] == "@g.us" {
+		return crmGroupMaxRows
+	}
+	return crmDMMaxRows
+}
 
 // CRMDB membungkus koneksi SQLite khusus arsip pesan (data/florian.db).
 // Terpisah dari session/group/ai/finance supaya tidak saling mengganggu.
@@ -116,12 +129,12 @@ func (c *CRMDB) insertRaw(chat, id, sender string, ts int64, raw []byte) error {
 }
 
 // saveRaw menyimpan satu pesan (byte proto yang SUDAH di-marshal) + memangkas
-// ke cap. Hanya dipanggil jalur sinkron / pengujian.
+// chat-nya ke cap. Hanya dipanggil jalur sinkron / pengujian.
 func (c *CRMDB) saveRaw(chat, id, sender string, ts int64, raw []byte) error {
 	if err := c.insertRaw(chat, id, sender, ts, raw); err != nil {
 		return err
 	}
-	return c.Prune()
+	return c.PruneChat(chat)
 }
 
 // save menyimpan satu pesan secara SINKRON (marshal + saveRaw). Dipakai jalur
@@ -146,6 +159,7 @@ const archiveQueueSize = 256
 // archiveJob menyimpan byte proto yang SUDAH di-marshal supaya worker tidak
 // memegang pointer protobuf milik evt/pesan yang bisa dipakai ulang whatsmeow.
 type archiveJob struct {
+	db               *CRMDB // DB tujuan saat enqueue (worker singleton, DB bisa berganti di tes)
 	chat, id, sender string
 	ts               int64
 	raw              []byte
@@ -158,18 +172,29 @@ var (
 
 // startArchiveWorker menyalakan worker singleton arsip sekali saja. Satu
 // worker = penulisan terserialisasi (tak ada rebutan write-lock WAL antar
-// pesan) dan jumlah goroutine tetap, apa pun laju pesan.
-// Pruning di-throttle per 25 pesan atau saat antrian kosong untuk menghemat I/O.
-func startArchiveWorker(c *CRMDB) {
+// pesan) dan jumlah goroutine tetap, apa pun laju pesan. Prune per chat
+// di-throttle: chat yang kotor dikumpulkan, dipangkas per 25 pesan atau
+// saat antrian kosong untuk menghemat I/O.
+func startArchiveWorker(_ *CRMDB) {
 	archiveOnce.Do(func() {
 		archiveCh = make(chan archiveJob, archiveQueueSize)
 		go func() {
 			pruneCounter := 0
+			dirty := map[*CRMDB]map[string]bool{}
 			for job := range archiveCh {
-				_ = c.insertRaw(job.chat, job.id, job.sender, job.ts, job.raw)
+				_ = job.db.insertRaw(job.chat, job.id, job.sender, job.ts, job.raw)
+				if dirty[job.db] == nil {
+					dirty[job.db] = map[string]bool{}
+				}
+				dirty[job.db][job.chat] = true
 				pruneCounter++
 				if pruneCounter >= 25 || len(archiveCh) == 0 {
-					_ = c.Prune()
+					for db, chats := range dirty {
+						for chat := range chats {
+							_ = db.PruneChat(chat)
+						}
+					}
+					dirty = map[*CRMDB]map[string]bool{}
 					pruneCounter = 0
 				}
 			}
@@ -188,7 +213,7 @@ func enqueueArchive(chat, id, sender string, ts int64, msg *waE2E.Message) {
 		return
 	}
 	select {
-	case archiveCh <- archiveJob{chat: chat, id: id, sender: sender, ts: ts, raw: raw}:
+	case archiveCh <- archiveJob{db: crmDB, chat: chat, id: id, sender: sender, ts: ts, raw: raw}:
 	default:
 	}
 }
@@ -206,16 +231,47 @@ func ArchiveOutgoingMessage(chatJID, msgID string, msg *waE2E.Message) {
 	enqueueArchive(chatJID, msgID, "bot", nowUnix(), msg)
 }
 
-// Prune memangkas tabel ke crmMaxRows terbaru (global, semua chat).
+// PruneChat memangkas satu chat ke cap retensinya (1000 grup / 500 DM),
+// membuang yang tertua.
+func (c *CRMDB) PruneChat(chat string) error {
+	if c == nil || c.db == nil || chat == "" {
+		return nil
+	}
+	_, err := c.db.Exec(
+		`DELETE FROM crm_messages WHERE chat = ? AND rowid NOT IN (
+			SELECT rowid FROM crm_messages WHERE chat = ? ORDER BY rowid DESC LIMIT ?
+		)`, chat, chat, crmCapForChat(chat))
+	return err
+}
+
+// Prune memangkas SEMUA chat ke cap masing-masing (sapuan startup).
 func (c *CRMDB) Prune() error {
 	if c == nil || c.db == nil {
 		return nil
 	}
-	_, err := c.db.Exec(
-		`DELETE FROM crm_messages WHERE rowid NOT IN (
-			SELECT rowid FROM crm_messages ORDER BY rowid DESC LIMIT ?
-		)`, crmMaxRows)
-	return err
+	rows, err := c.db.Query(`SELECT DISTINCT chat FROM crm_messages`)
+	if err != nil {
+		return err
+	}
+	var chats []string
+	for rows.Next() {
+		var chat string
+		if err := rows.Scan(&chat); err != nil {
+			rows.Close()
+			return err
+		}
+		chats = append(chats, chat)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, chat := range chats {
+		if err := c.PruneChat(chat); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Count mengembalikan jumlah baris arsip (untuk baris statistik usage).

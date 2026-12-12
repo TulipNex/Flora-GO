@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 )
 
 const playTestScript = `#playground
@@ -136,6 +139,7 @@ func TestPlaygroundValidate(t *testing.T) {
 		{"row judul panjang", playMarker + "\nbody: x\n+ cta select | Pilih\n+ row | " + strings.Repeat("B", 1001) + " | isi", "judul 1001 rune"},
 		{"row deskripsi panjang", playMarker + "\nbody: x\n+ cta select | Pilih\n+ row | Opsi | " + strings.Repeat("C", 1001), "deskripsi 1001 rune"},
 		{"url salah", playMarker + "\nbody: x\n+ cta url | A | ftp://x", "harus diawali http"},
+		{"gambar kartu url salah", playMarker + "\nbody: x\nslot: carousel\n+ card | C | B | ftp://x", "kartu 1 gambar: URL harus diawali http"},
 		{"airich footer", playMarker + "\nkind: airich\nbody: x\nfooter: y", "tidak memakai `footer:`"},
 		{"event tanpa judul", playMarker + "\nkind: event", "butuh `title:`"},
 		{"phone dengan field", playMarker + "\nkind: phone\ntitle: x", "tidak memakai field lain"},
@@ -220,7 +224,7 @@ func TestPlaygroundBuildCarousel(t *testing.T) {
 	script := playMarker + `
 slot: carousel
 body: Pilih paket.
-+ card | Basic | Akses standar.
++ card | Basic | Akses standar. | https://contoh.com/basic.jpg
 + cta url | Detail | https://contoh.com/basic
 + card | Premium | Semua fitur.
 + cta url | Detail | https://contoh.com/premium
@@ -232,11 +236,22 @@ body: Pilih paket.
 	if errs := playValidate(&sp); len(errs) != 0 {
 		t.Fatalf("validate error: %v", errs)
 	}
-	msg, err := playBuild(context.Background(), sp, nil, nil)
+	if sp.cards[0].image != "https://contoh.com/basic.jpg" || sp.cards[1].image != "" {
+		t.Fatalf("gambar kartu salah: %+v", sp.cards)
+	}
+	cardImg := &waE2E.ImageMessage{URL: proto.String("https://mmg.whatsapp.net/basic.enc")}
+	msg, err := playBuildWithCardImages(context.Background(), sp, nil, []*waE2E.ImageMessage{cardImg, nil}, nil)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	cards := msg.GetInteractiveMessage().GetCarouselMessage().GetCards()
+	carousel := msg.GetInteractiveMessage().GetCarouselMessage()
+	if carousel.GetMessageVersion() != 1 {
+		t.Fatalf("message version carousel = %d, mau 1", carousel.GetMessageVersion())
+	}
+	if carousel.GetCarouselCardType() != waE2E.InteractiveMessage_CarouselMessage_HSCROLL_CARDS {
+		t.Fatalf("tipe kartu carousel = %v, mau HSCROLL_CARDS", carousel.GetCarouselCardType())
+	}
+	cards := carousel.GetCards()
 	if len(cards) != 2 {
 		t.Fatalf("kartu = %d, mau 2", len(cards))
 	}
@@ -247,6 +262,15 @@ body: Pilih paket.
 		if n := len(c.GetNativeFlowMessage().GetButtons()); n != 1 {
 			t.Fatalf("kartu %d punya %d tombol, mau 1", i+1, n)
 		}
+	}
+	if got := cards[0].GetHeader().GetImageMessage(); got != cardImg {
+		t.Fatalf("header gambar kartu pertama = %+v, mau gambar terupload", got)
+	}
+	if !cards[0].GetHeader().GetHasMediaAttachment() {
+		t.Fatal("kartu bergambar harus hasMediaAttachment")
+	}
+	if cards[1].GetHeader().GetImageMessage() != nil || cards[1].GetHeader().GetHasMediaAttachment() {
+		t.Fatal("kartu tanpa gambar tidak boleh punya media header")
 	}
 }
 

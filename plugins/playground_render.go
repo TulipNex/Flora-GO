@@ -27,24 +27,22 @@ const (
 // dan HTML `url:` yang menyentuh jaringan; sisanya perakitan proto murni.
 func playRender(ctx context.Context, client *whatsmeow.Client, sp playSpec) (*waE2E.Message, whatsmeow.SendRequestExtra, error) {
 	var headerImg *waE2E.ImageMessage
+	var cardImgs []*waE2E.ImageMessage
 	var thumb []byte
 
 	if sp.image != "" {
-		data, err := playFetchData(ctx, sp.image, playMaxImageBytes, "gambar")
-		if err != nil {
-			return nil, whatsmeow.SendRequestExtra{}, err
-		}
 		switch sp.kind {
 		case playKindInteractive:
-			jpeg := messaging.HeaderJPEG(data, 1600, 85)
-			if len(jpeg) == 0 {
-				return nil, whatsmeow.SendRequestExtra{}, fmt.Errorf("gambar header tidak bisa dibaca (butuh JPEG/PNG/GIF/WebP)")
-			}
-			headerImg, err = messaging.UploadImageMessage(ctx, client, jpeg)
+			img, err := playUploadHeaderImage(ctx, client, sp.image, "gambar header")
 			if err != nil {
-				return nil, whatsmeow.SendRequestExtra{}, fmt.Errorf("gagal unggah gambar header: %w", err)
+				return nil, whatsmeow.SendRequestExtra{}, err
 			}
+			headerImg = img
 		case playKindEvent:
+			data, err := playFetchData(ctx, sp.image, playMaxImageBytes, "gambar")
+			if err != nil {
+				return nil, whatsmeow.SendRequestExtra{}, err
+			}
 			thumb = messaging.HeaderJPEG(data, 640, 85)
 			if len(thumb) == 0 {
 				return nil, whatsmeow.SendRequestExtra{}, fmt.Errorf("gambar event tidak bisa dibaca (butuh JPEG/PNG/GIF/WebP)")
@@ -52,7 +50,21 @@ func playRender(ctx context.Context, client *whatsmeow.Client, sp playSpec) (*wa
 		}
 	}
 
-	msg, err := playBuild(ctx, sp, headerImg, thumb)
+	if sp.kind == playKindInteractive && playSlot(sp) == "carousel" {
+		cardImgs = make([]*waE2E.ImageMessage, len(sp.cards))
+		for i, c := range sp.cards {
+			if c.image == "" {
+				continue
+			}
+			img, err := playUploadHeaderImage(ctx, client, c.image, fmt.Sprintf("gambar kartu %d", i+1))
+			if err != nil {
+				return nil, whatsmeow.SendRequestExtra{}, err
+			}
+			cardImgs[i] = img
+		}
+	}
+
+	msg, err := playBuildWithCardImages(ctx, sp, headerImg, cardImgs, thumb)
 	if err != nil {
 		return nil, whatsmeow.SendRequestExtra{}, err
 	}
@@ -68,12 +80,34 @@ func playRender(ctx context.Context, client *whatsmeow.Client, sp playSpec) (*wa
 	return msg, extra, nil
 }
 
+// playUploadHeaderImage mengunduh, menormalkan, dan mengunggah satu gambar
+// header. Dipakai gambar bubble dan header tiap kartu carousel.
+func playUploadHeaderImage(ctx context.Context, client *whatsmeow.Client, rawURL, label string) (*waE2E.ImageMessage, error) {
+	data, err := playFetchData(ctx, rawURL, playMaxImageBytes, label)
+	if err != nil {
+		return nil, err
+	}
+	jpeg := messaging.HeaderJPEG(data, 1600, 85)
+	if len(jpeg) == 0 {
+		return nil, fmt.Errorf("%s tidak bisa dibaca (butuh JPEG/PNG/GIF/WebP)", label)
+	}
+	img, err := messaging.UploadImageMessage(ctx, client, jpeg)
+	if err != nil {
+		return nil, fmt.Errorf("gagal unggah %s: %w", label, err)
+	}
+	return img, nil
+}
+
 // playBuild merakit proto tanpa jaringan; gambar yang sudah disiapkan
 // (headerImg/thumb) diteruskan pemanggil supaya fungsi ini bisa diuji murni.
 func playBuild(ctx context.Context, sp playSpec, headerImg *waE2E.ImageMessage, thumb []byte) (*waE2E.Message, error) {
+	return playBuildWithCardImages(ctx, sp, headerImg, nil, thumb)
+}
+
+func playBuildWithCardImages(ctx context.Context, sp playSpec, headerImg *waE2E.ImageMessage, cardImgs []*waE2E.ImageMessage, thumb []byte) (*waE2E.Message, error) {
 	switch sp.kind {
 	case playKindInteractive:
-		return playBuildInteractive(sp, headerImg), nil
+		return playBuildInteractive(sp, headerImg, cardImgs), nil
 	case playKindAirich:
 		return playBuildAirich(ctx, sp)
 	case playKindEvent:
@@ -101,10 +135,41 @@ func playSlot(sp playSpec) string {
 	return "buttons"
 }
 
-func playBuildInteractive(sp playSpec, headerImg *waE2E.ImageMessage) *waE2E.Message {
-	im := &waE2E.InteractiveMessage{
-		Body: &waE2E.InteractiveMessage_Body{Text: proto.String(sp.body)},
+func playBuildInteractive(sp playSpec, headerImg *waE2E.ImageMessage, cardImgs []*waE2E.ImageMessage) *waE2E.Message {
+	var im *waE2E.InteractiveMessage
+	if playSlot(sp) == "carousel" {
+		// Pakai CarouselBuilder yang sama dengan .carousel/.spotify supaya
+		// MessageVersion dan CarouselCardType tidak tertinggal lagi.
+		builder := msgbuilder.NewCarousel().SetBody(sp.body).SetFooter(sp.footer)
+		for i, c := range sp.cards {
+			card := msgbuilder.NewCard().SetTitle(c.title).SetBody(c.body)
+			if i < len(cardImgs) && cardImgs[i] != nil {
+				card.SetHeaderImage(cardImgs[i])
+			}
+			for j, b := range c.buttons {
+				card.AddButton(playNFButton(b, j+1))
+			}
+			builder.AddCard(card)
+		}
+		im = builder.Build().GetInteractiveMessage()
+	} else {
+		im = &waE2E.InteractiveMessage{
+			Body: &waE2E.InteractiveMessage_Body{Text: proto.String(sp.body)},
+		}
+		if sp.footer != "" {
+			im.Footer = &waE2E.InteractiveMessage_Footer{Text: proto.String(sp.footer)}
+		}
+		btns := make([]messaging.NFButton, 0, len(sp.buttons))
+		for i, b := range sp.buttons {
+			btns = append(btns, playNFButton(b, i+1))
+		}
+		im.InteractiveMessage = &waE2E.InteractiveMessage_NativeFlowMessage_{
+			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+				Buttons: messaging.NativeFlowButtons(btns...),
+			},
+		}
 	}
+
 	if sp.title != "" || sp.subtitle != "" || headerImg != nil {
 		h := &waE2E.InteractiveMessage_Header{}
 		if sp.title != "" {
@@ -118,33 +183,6 @@ func playBuildInteractive(sp playSpec, headerImg *waE2E.ImageMessage) *waE2E.Mes
 			h.Media = &waE2E.InteractiveMessage_Header_ImageMessage{ImageMessage: headerImg}
 		}
 		im.Header = h
-	}
-	if sp.footer != "" {
-		im.Footer = &waE2E.InteractiveMessage_Footer{Text: proto.String(sp.footer)}
-	}
-
-	if playSlot(sp) == "carousel" {
-		cards := make([]*waE2E.InteractiveMessage, 0, len(sp.cards))
-		for _, c := range sp.cards {
-			card := msgbuilder.NewCard().SetTitle(c.title).SetBody(c.body)
-			for i, b := range c.buttons {
-				card.AddButton(playNFButton(b, i+1))
-			}
-			cards = append(cards, card.BuildCard())
-		}
-		im.InteractiveMessage = &waE2E.InteractiveMessage_CarouselMessage_{
-			CarouselMessage: &waE2E.InteractiveMessage_CarouselMessage{Cards: cards},
-		}
-	} else {
-		btns := make([]messaging.NFButton, 0, len(sp.buttons))
-		for i, b := range sp.buttons {
-			btns = append(btns, playNFButton(b, i+1))
-		}
-		im.InteractiveMessage = &waE2E.InteractiveMessage_NativeFlowMessage_{
-			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
-				Buttons: messaging.NativeFlowButtons(btns...),
-			},
-		}
 	}
 
 	if len(sp.a2ui) > 0 {
